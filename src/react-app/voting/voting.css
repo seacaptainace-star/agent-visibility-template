@@ -418,6 +418,15 @@
 	background: rgba(183, 121, 31, 0.1);
 }
 
+.vb-banner-draft {
+	border-left-style: dashed;
+}
+
+.vb-banner-closed {
+	border-left-color: var(--vb-ink);
+	background: rgba(127, 127, 127, 0.1);
+}
+
 /* Footer ---------------------------------------------------------------- */
 
 .vb-foot {

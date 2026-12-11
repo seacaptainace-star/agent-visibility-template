@@ -13,17 +13,28 @@ import {
 	peekPendingFlow,
 	useIdentityUser,
 } from "../auth/identity";
-import { Link, dashboardPath, navigate, pollPath } from "../router";
+import AdminPortal from "../admin/AdminPortal";
+import {
+	type AdminPage,
+	ADMIN_PATH,
+	Link,
+	adminPaths,
+	dashboardPath,
+	navigate,
+	pollPath,
+} from "../router";
 import { readCampaignBranding } from "../voting/metadata";
 import {
 	type CampaignList,
 	type CampaignMetrics,
 	DashboardApiError,
+	downloadVoteExport,
 	fetchCampaignMetrics,
 	fetchCampaigns,
 } from "./api";
 import { AcceptInvitePanel, LoginPanel, NewPasswordPanel } from "./AuthPanels";
 import { DailyVotesChart, ResultsByOption, formatInt, formatPct } from "./charts";
+import { ErrorBlock, PageSkeleton, StatusBadge, formatRelative } from "./common";
 import "./dashboard.css";
 
 const REFRESH_MS = 30_000;
@@ -31,6 +42,16 @@ const REFRESH_MS = 30_000;
 export interface DashboardPageProps {
 	/** The campaign from the URL, null for the list, or "invalid". */
 	campaignId: number | null | "invalid";
+	/** Set when the URL is a page of the admin portal (/dashboard/admin…). */
+	admin?: AdminPage;
+}
+
+/** Whether the signed-in user's session carries the admin role. The admin
+ *  API re-checks this on every request; here it only decides what to show. */
+function sessionIsAdmin(user: { roles?: string[]; appMetadata?: Record<string, unknown> }) {
+	if (user.roles?.includes("admin")) return true;
+	const authorization = user.appMetadata?.authorization as { roles?: unknown } | undefined;
+	return Array.isArray(authorization?.roles) && authorization.roles.includes("admin");
 }
 
 /**
@@ -38,7 +59,7 @@ export interface DashboardPageProps {
  * login-protected dashboard API, so it shows nothing until the visitor has
  * logged in, and then only the campaigns linked to their account.
  */
-export default function DashboardPage({ campaignId }: DashboardPageProps) {
+export default function DashboardPage({ campaignId, admin }: DashboardPageProps) {
 	const auth = useIdentityUser();
 	// A step left over from an email link (invite, password reset), if any.
 	const [flow, setFlow] = useState<PendingFlow | null>(peekPendingFlow);
@@ -46,8 +67,10 @@ export default function DashboardPage({ campaignId }: DashboardPageProps) {
 	useEffect(clearPendingFlow, []);
 
 	useEffect(() => {
-		document.title = "Client dashboard · Live poll results";
-	}, []);
+		document.title = admin
+			? "Admin portal · Client dashboard"
+			: "Client dashboard · Live poll results";
+	}, [admin]);
 
 	const user = auth.status === "ready" ? auth.user : null;
 	useEffect(() => {
@@ -73,6 +96,15 @@ export default function DashboardPage({ campaignId }: DashboardPageProps) {
 				}
 			/>
 		);
+	} else if (admin) {
+		body = sessionIsAdmin(user) ? (
+			<AdminPortal page={admin} onExpired={() => setExpired(true)} />
+		) : (
+			<ErrorBlock title="The admin portal is for administrators">
+				Your account doesn't have the admin role.{" "}
+				<Link href={dashboardPath()}>Go to your campaign results</Link>.
+			</ErrorBlock>
+		);
 	} else if (campaignId === "invalid") {
 		body = (
 			<ErrorBlock title="That isn't a campaign id">
@@ -97,7 +129,30 @@ export default function DashboardPage({ campaignId }: DashboardPageProps) {
 			<nav className="db-nav" aria-label="Dashboard">
 				<Link href="/">← Agent Visibility</Link>
 				<div className="db-nav-actions">
-					<span className="db-nav-label">Client dashboard</span>
+					{user && !expired && flow?.type !== "invite" && sessionIsAdmin(user) ? (
+						<span className="db-nav-switch" role="list">
+							<span role="listitem">
+								<Link
+									href={dashboardPath()}
+									className={admin ? undefined : "is-current"}
+									aria-current={admin ? undefined : "page"}
+								>
+									Results
+								</Link>
+							</span>
+							<span role="listitem">
+								<Link
+									href={ADMIN_PATH}
+									className={admin ? "is-current" : undefined}
+									aria-current={admin ? "page" : undefined}
+								>
+									Admin portal
+								</Link>
+							</span>
+						</span>
+					) : (
+						<span className="db-nav-label">Client dashboard</span>
+					)}
 					{user && !expired && flow?.type !== "invite" && (
 						<>
 							<span className="db-user" title={user.email}>
@@ -193,22 +248,6 @@ function formatTime(iso: string): string {
 	});
 }
 
-function formatRelative(iso: string | null): string {
-	if (!iso) return "No votes yet";
-	const seconds = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
-	if (seconds < 60) return "Just now";
-	const units: [number, Intl.RelativeTimeFormatUnit][] = [
-		[60 * 60 * 24, "day"],
-		[60 * 60, "hour"],
-		[60, "minute"],
-	];
-	const format = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
-	for (const [size, unit] of units) {
-		if (seconds >= size) return format.format(-Math.floor(seconds / size), unit);
-	}
-	return "Just now";
-}
-
 function RefreshStatus({
 	generatedAt,
 	refreshing,
@@ -280,15 +319,28 @@ function CampaignListView({ onExpired }: { onExpired: () => void }) {
 			</header>
 
 			{campaigns.length === 0 ? (
-				<NoCampaigns viewerId={viewer.id} />
+				viewer.isAdmin ? (
+					<section className="db-empty">
+						<h2>No campaigns yet</h2>
+						<p>
+							Create a client and its first campaign in the{" "}
+							<Link href={ADMIN_PATH}>admin portal</Link>.
+						</p>
+					</section>
+				) : (
+					<NoCampaigns viewerId={viewer.id} />
+				)
 			) : (
 				<ul className="db-cards">
 					{campaigns.map((campaign) => {
 						const brand = readCampaignBranding(campaign.metadata);
 						return (
 							<li key={campaign.id} className="db-card">
-								<p className="db-kicker">
-									{brand.client ?? `Campaign ${campaign.id}`}
+								<p className="db-kicker db-card-kicker">
+									<span>
+										{campaign.client?.name ?? brand.client ?? `Campaign ${campaign.id}`}
+									</span>
+									<StatusBadge status={campaign.status} />
 								</p>
 								<h2 className="db-card-title">
 									<Link href={dashboardPath(campaign.id)}>{campaign.name}</Link>
@@ -309,9 +361,10 @@ function CampaignListView({ onExpired }: { onExpired: () => void }) {
 								</dl>
 								<p className="db-card-foot">
 									Last vote: {formatRelative(campaign.lastVoteAt)}
-									{viewer.isAdmin && campaign.managerId && (
+									{viewer.isAdmin && (
 										<>
-											{" · "}Manager <code>{campaign.managerId}</code>
+											{" · "}
+											<Link href={adminPaths.campaign(campaign.id)}>Configure</Link>
 										</>
 									)}
 								</p>
@@ -330,8 +383,9 @@ function NoCampaigns({ viewerId }: { viewerId: string }) {
 		<section className="db-empty">
 			<h2>No campaigns are linked to your account yet</h2>
 			<p>
-				Send your account manager this account ID. Once they link your
-				campaigns to it, their results appear here.
+				Your account manager gives your account access to your
+				organisation's campaigns. If they ask for your account ID, it's
+				below. Once access is granted, results appear here.
 			</p>
 			<p className="db-account-id">
 				<code>{viewerId}</code>
@@ -391,6 +445,8 @@ function CampaignDetailView({
 		[campaignId],
 	);
 	const { state, reload } = usePolling<CampaignMetrics>(fetcher, onExpired);
+	const [exporting, setExporting] = useState(false);
+	const [exportNotice, setExportNotice] = useState<string | null>(null);
 
 	const name = state.status === "ready" ? state.data.campaign.name : null;
 	useEffect(() => {
@@ -421,6 +477,18 @@ function CampaignDetailView({
 	const { data } = state;
 	const { campaign, totals } = data;
 	const brand = readCampaignBranding(campaign.metadata);
+	const exportVotes = async () => {
+		setExportNotice(null);
+		setExporting(true);
+		try {
+			await downloadVoteExport(campaign.id);
+		} catch (error) {
+			if (error instanceof DashboardApiError && error.status === 401) onExpired();
+			else setExportNotice(error instanceof Error ? error.message : "The export failed.");
+		} finally {
+			setExporting(false);
+		}
+	};
 
 	return (
 		<div className={state.refreshing ? "is-refreshing" : undefined}>
@@ -429,10 +497,21 @@ function CampaignDetailView({
 			</p>
 			<header className="db-head">
 				<div>
-					<p className="db-kicker">{brand.client ?? `Campaign ${campaign.id}`}</p>
+					<p className="db-kicker db-card-kicker">
+						<span>{campaign.client?.name ?? brand.client ?? `Campaign ${campaign.id}`}</span>
+						<StatusBadge status={campaign.status} />
+					</p>
 					<h1 className="db-title">{campaign.name}</h1>
 					<p className="db-sub">
-						<Link href={pollPath(campaign.id)}>Open the public poll</Link>
+						<Link href={pollPath(campaign.id)}>
+							{campaign.status === "draft" ? "Preview the poll" : "Open the public poll"}
+						</Link>
+						{data.viewer.isAdmin && (
+							<>
+								{" · "}
+								<Link href={adminPaths.campaign(campaign.id)}>Configure campaign</Link>
+							</>
+						)}
 						{" · "}
 						<span>Voters never see these numbers.</span>
 					</p>
@@ -481,15 +560,33 @@ function CampaignDetailView({
 			<section className="db-section" aria-labelledby="db-results-title">
 				<div className="db-section-head">
 					<h2 id="db-results-title">Results by option</h2>
-					<button
-						type="button"
-						className="db-ghost"
-						onClick={() => downloadCsv(data)}
-						disabled={data.options.length === 0}
-					>
-						Download CSV
-					</button>
+					<div className="db-actions">
+						<button
+							type="button"
+							className="db-ghost"
+							onClick={() => downloadCsv(data)}
+							disabled={data.options.length === 0}
+						>
+							Results CSV
+						</button>
+						{data.permissions.exportVotes && (
+							<button
+								type="button"
+								className="db-ghost"
+								onClick={() => void exportVotes()}
+								disabled={exporting || totals.totalVotes === 0}
+								title="Every vote with its time and a pseudonymous voter id"
+							>
+								{exporting ? "Exporting…" : "Vote-level export"}
+							</button>
+						)}
+					</div>
 				</div>
+				{exportNotice && (
+					<p className="db-notice is-error" role="alert">
+						{exportNotice}
+					</p>
+				)}
 				<ResultsByOption options={data.options} />
 				{totals.totalVotes > 0 && (
 					<p className="db-note">
@@ -502,6 +599,16 @@ function CampaignDetailView({
 					</p>
 				)}
 			</section>
+
+			{data.breadth.length > 0 && (
+				<section className="db-section" aria-labelledby="db-breadth-title">
+					<div className="db-section-head">
+						<h2 id="db-breadth-title">How many options each voter backed</h2>
+						<span className="db-muted">{formatInt(totals.uniqueVoters)} voters</span>
+					</div>
+					<VoterBreadth breadth={data.breadth} uniqueVoters={totals.uniqueVoters} />
+				</section>
+			)}
 
 			<section className="db-section" aria-labelledby="db-daily-title">
 				<div className="db-section-head">
@@ -531,37 +638,45 @@ function CampaignDetailView({
 	);
 }
 
-// Shared bits ----------------------------------------------------------------
-
-function ErrorBlock({
-	title,
-	children,
-	onRetry,
+/** Voters grouped by how many options they backed, as a compact bar table. */
+function VoterBreadth({
+	breadth,
+	uniqueVoters,
 }: {
-	title: string;
-	children: ReactNode;
-	onRetry?: () => void;
+	breadth: { picks: number; voters: number }[];
+	uniqueVoters: number;
 }) {
+	const max = Math.max(1, ...breadth.map((row) => row.voters));
 	return (
-		<section className="db-error" role="alert">
-			<h1 className="db-title">{title}</h1>
-			<p>{children}</p>
-			{onRetry && (
-				<button type="button" className="db-button" onClick={onRetry}>
-					Try again
-				</button>
-			)}
-		</section>
-	);
-}
-
-function PageSkeleton() {
-	return (
-		<div className="db-skeleton" aria-busy="true" aria-label="Loading">
-			<span className="db-shimmer" style={{ width: "8rem", height: "0.8rem" }} />
-			<span className="db-shimmer" style={{ width: "70%", height: "2.4rem" }} />
-			<span className="db-shimmer" style={{ width: "100%", height: "7rem" }} />
-			<span className="db-shimmer" style={{ width: "100%", height: "14rem" }} />
+		<div className="db-table-wrap">
+			<table className="db-results db-breadth">
+				<thead>
+					<tr>
+						<th scope="col">Options backed</th>
+						<th scope="col" className="db-bar-col" aria-hidden="true" />
+						<th scope="col" className="db-num">Voters</th>
+						<th scope="col" className="db-num">Share of voters</th>
+					</tr>
+				</thead>
+				<tbody>
+					{breadth.map((row) => (
+						<tr key={row.picks}>
+							<th scope="row">
+								{row.picks} {row.picks === 1 ? "option" : "options"}
+							</th>
+							<td className="db-bar-col" aria-hidden="true">
+								<span className="db-bar-track">
+									<span className="db-bar" style={{ width: `${(row.voters / max) * 100}%` }} />
+								</span>
+							</td>
+							<td className="db-num db-strong">{formatInt(row.voters)}</td>
+							<td className="db-num">
+								{formatPct(uniqueVoters > 0 ? row.voters / uniqueVoters : 0)}
+							</td>
+						</tr>
+					))}
+				</tbody>
+			</table>
 		</div>
 	);
 }

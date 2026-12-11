@@ -1,7 +1,7 @@
 // Prisma schema for the voting data model.
 //
-// This file is the source of truth for the `campaigns`, `options` and `votes`
-// tables. The database is Netlify Database (managed Postgres), which provides
+// This file is the source of truth for the `clients`, `client_members`,
+// `campaigns`, `options` and `votes` tables. The database is Netlify Database (managed Postgres), which provides
 // its connection string to the site automatically as NETLIFY_DB_URL — there is
 // no connection string to configure by hand.
 //
@@ -19,22 +19,62 @@ generator client {
   output   = "../src/generated/prisma"
 }
 
-// A campaign belongs to one client of a PR firm and is the tenant boundary:
-// every option, and through it every vote, belongs to exactly one campaign.
+// A client is one of the PR firm's paying customers. Admins create clients in
+// the admin portal (/dashboard/admin) and run campaigns for them.
+model Client {
+  id           Int            @id @default(autoincrement())
+  name         String         @unique
+  contactEmail String?        @map("contact_email")
+  notes        String         @default("")
+  createdAt    DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  campaigns    Campaign[]
+  members      ClientMember[]
+
+  @@map("clients")
+}
+
+// Which Identity users can see a client's campaigns on the dashboard.
+// `access` is "viewer" (results) or "analyst" (results plus the vote-level
+// export); a CHECK constraint in the migration enforces the two values.
+// Users with the Identity `admin` role see everything without a membership.
+model ClientMember {
+  clientId  Int      @map("client_id")
+  client    Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  // The Netlify Identity user id.
+  userId    String   @map("user_id")
+  access    String   @default("viewer")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@id([clientId, userId])
+  @@index([userId])
+  @@map("client_members")
+}
+
+// A campaign belongs to one client and is the tenant boundary: every option,
+// and through it every vote, belongs to exactly one campaign.
 model Campaign {
-  id        Int      @id @default(autoincrement())
-  // The campaigner who manages this campaign.
-  managerId String   @map("manager_id")
+  id        Int       @id @default(autoincrement())
+  clientId  Int?      @map("client_id")
+  // A client with campaigns can't be deleted (move or delete them first).
+  client    Client?   @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  // Legacy: the campaigner who used to be linked directly to this campaign.
+  // Access now comes from client_members; new campaigns leave this empty.
+  managerId String?   @map("manager_id")
   name      String
+  // "draft" (hidden from the public, admins can preview), "live" (open for
+  // votes) or "closed" (visible, no new votes). Enforced by a CHECK constraint.
+  status    String    @default("live")
+  createdAt DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
   // Custom gray-label branding for the campaign, read by the voting page:
   //   { "client": "…", "tagline": "…", "accentColor": "#c2552d",
   //     "branding": { "logoUrl": "https://…", "fontFamily": "…" },
   //     "disclosure": "…" }
   // See the README ("Option and campaign metadata") for every key.
-  metadata  Json     @default("{}")
+  metadata  Json      @default("{}")
   options   Option[]
 
   @@index([managerId])
+  @@index([clientId])
   @@map("campaigns")
 }
 
@@ -43,6 +83,8 @@ model Option {
   campaignId Int      @map("campaign_id")
   campaign   Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
   title      String
+  // Display order on the poll (lowest first, ties by id). Never by votes.
+  position   Int      @default(0)
   // Flexible, client-specific data for this choice, stored as JSONB. Use it
   // for anything that varies between clients without a schema change, e.g.
   // candidate parameters, policy tags or branding attributes:

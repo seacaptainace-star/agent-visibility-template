@@ -702,6 +702,98 @@
 	color: var(--db-muted);
 }
 
+/* Status badges, nav switch, action rows -------------------------------- */
+
+.db-badge {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.35rem;
+	padding: 0.12rem 0.55rem;
+	border-radius: 999px;
+	font-family: var(--db-mono);
+	font-size: 0.68rem;
+	font-weight: 500;
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+	white-space: nowrap;
+	border: 1px solid var(--db-rule);
+	color: var(--db-muted);
+}
+
+.db-badge::before {
+	content: "";
+	width: 0.45rem;
+	height: 0.45rem;
+	border-radius: 50%;
+	background: currentColor;
+}
+
+.db-badge.is-live {
+	color: var(--db-success);
+	border-color: color-mix(in srgb, var(--db-success) 35%, transparent);
+}
+
+.db-badge.is-draft {
+	color: var(--db-muted);
+	border-style: dashed;
+}
+
+.db-badge.is-closed {
+	color: var(--db-ink);
+}
+
+.db-badge.is-closed::before {
+	background: transparent;
+	border: 1.5px solid currentColor;
+	box-sizing: border-box;
+}
+
+.db-card-kicker {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.4rem 0.75rem;
+}
+
+.db-head .db-card-kicker {
+	justify-content: flex-start;
+}
+
+.db-nav-switch {
+	display: inline-flex;
+	padding: 3px;
+	border: 1.5px solid var(--db-rule);
+	border-radius: 999px;
+}
+
+.db-nav .db-nav-switch a {
+	padding: 0.25rem 0.8rem;
+	border-radius: 999px;
+	font-family: var(--db-mono);
+	font-size: 0.7rem;
+	letter-spacing: 0.1em;
+	text-transform: uppercase;
+	text-decoration: none;
+	color: var(--db-muted);
+}
+
+.db-nav .db-nav-switch a.is-current {
+	background: var(--db-ink);
+	color: var(--db-paper);
+}
+
+.db-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.5rem;
+}
+
+.db-breadth th[scope="row"] {
+	font-weight: 500;
+	white-space: nowrap;
+}
+
 /* Errors and loading ----------------------------------------------------- */
 
 .db-error {
@@ -801,6 +893,10 @@
 	}
 
 	.db-button {
+		color: #16120e;
+	}
+
+	.db-nav .db-nav-switch a.is-current {
 		color: #16120e;
 	}
 

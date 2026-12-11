@@ -151,10 +151,17 @@ When deployed on Netlify, a Netlify Function at `netlify/functions/votes.mts`
 serves a small voting API backed by Netlify Database. The tables are defined in
 `prisma/schema.prisma`:
 
-- `campaigns`: one per PR-firm client. Each has a `manager_id` (the
-  campaigner who runs it), a `name`, and `metadata` JSON for custom branding.
+- `clients`: the PR firm's paying customers, created in the
+  [admin portal](#admin-portal).
+- `client_members`: which Identity users can see a client's campaigns, and at
+  what access level (`viewer` or `analyst`).
+- `campaigns`: one poll. Each belongs to a client (`client_id`) and has a
+  `name` (the question), a `status` (`draft`, `live` or `closed`) and
+  `metadata` JSON for custom branding. The older `manager_id` column is kept
+  but no longer used for access.
 - `options`: the choices in a campaign. Every option belongs to exactly one
-  campaign and has a `title` and `metadata` JSON (see below).
+  campaign and has a `title`, a `position` (display order) and `metadata`
+  JSON (see below).
 - `votes`: one row per user per option. The `(user_id, option_id)` primary
   key rejects duplicate votes. `created_at` records when the vote was cast
   (it is empty for votes cast before timestamps were added).
@@ -166,7 +173,7 @@ available to signed-in clients through the [client dashboard](#client-dashboard)
 
 | Method | Path                                    | Description                                                                 |
 | ------ | --------------------------------------- | --------------------------------------------------------------------------- |
-| GET    | `/api/votes?campaignId=<id>`            | The campaign (name, branding) and its options, in a fixed order, no counts  |
+| GET    | `/api/votes?campaignId=<id>`            | The campaign (name, status, branding) and its options in their set order, no counts |
 | GET    | `/api/votes?campaignId=<id>&userId=<id>` | Same, plus `votedOptionIds`: the options in it that user has voted for     |
 | POST   | `/api/votes`                            | Register a vote: `{ "campaignId": 1, "userId": "abc", "optionId": 1 }`      |
 
@@ -174,7 +181,8 @@ Responses:
 
 - `201`: vote saved. Returns the vote only.
 - `400`: `campaignId` or `optionId` is not a positive integer, or `userId` is missing, empty or over 200 characters.
-- `404`: the campaign doesn't exist (`GET`), or the option isn't part of that campaign (`POST`).
+- `403`: the campaign is closed (`POST`, error `campaign_closed`).
+- `404`: the campaign doesn't exist or is a draft, or the option isn't part of that campaign. Signed-in admins can `GET` a draft to preview it.
 - `409`: that user already voted for that option.
 
 ### Option and campaign metadata
@@ -299,48 +307,88 @@ no longer need it; its options and votes are removed with it.
 
 ## Client dashboard
 
-The full results of each campaign are on a separate, login-protected
-dashboard for the clients who pay for the polls:
+The results of each campaign are on a login-protected dashboard for the
+clients who pay for the polls and for the firm's administrators:
 
 | URL | What it shows |
 | --- | --- |
-| `/dashboard` | The signed-in client's campaigns, with headline numbers. A client with a single campaign goes straight to it |
+| `/dashboard` | The campaigns the signed-in user can see, with headline numbers. A client with a single campaign goes straight to it |
 | `/dashboard/<id>` | Full results for campaign `<id>` |
+| `/dashboard/admin` | The [admin portal](#admin-portal) (admins only) |
 
 For each campaign it shows total votes, unique voters, votes per voter, votes
 in the last 24 hours and 7 days, the time of the last vote, every option
-ranked by votes with its share of votes and share of voters, and votes per
-day for the last 14 days (UTC). The numbers refresh every 30 seconds, and the
-results table can be downloaded as CSV.
+ranked by votes with its share of votes and share of voters, how many options
+each voter backed, and votes per day for the last 14 days (UTC). The numbers
+refresh every 30 seconds. The results table can be downloaded as CSV, and
+analysts and admins can also download a vote-level export: one row per vote
+with its time, the option and a pseudonymous voter id. The pseudonym is
+derived per campaign, so rows from one voter can be grouped but the id stored
+in their browser isn't revealed and the same voter can't be matched across
+campaigns.
 
-The data comes from a separate Netlify Function, `netlify/functions/dashboard.mts`:
+The data comes from `netlify/functions/dashboard.mts`:
 
 | Method | Path | Description |
 | ------ | ---- | ----------- |
 | GET | `/api/dashboard/campaigns` | The campaigns the signed-in user can see, with totals |
 | GET | `/api/dashboard/campaigns/<id>` | Full metrics for one of those campaigns |
+| GET | `/api/dashboard/campaigns/<id>/export` | Every vote as CSV (analysts and admins; others get `403`) |
 
-**Access.** Clients log in with Netlify Identity (email and password). Every
-request is checked on the server from the Identity session cookie:
+**Access.** Users log in with Netlify Identity (email and password, invite
+only). Every request is checked on the server from the Identity session
+cookie (`netlify/lib/access.mts`):
 
-- Not logged in: `401`, and the dashboard shows the login form.
-- A user with the `admin` role sees every campaign.
-- Anyone else sees only campaigns whose `manager_id` equals their Identity user
-  id. Any other campaign id returns the same `404` as a missing one, so the API
-  doesn't reveal which campaigns exist.
+| Who | Sees |
+| --- | --- |
+| Not logged in | Nothing: `401`, and the dashboard shows the login form |
+| Identity role `admin` | Every client and campaign, plus the admin portal |
+| `analyst` member of a client | That client's campaigns: results, charts, results CSV and the vote-level export |
+| `viewer` member of a client | That client's campaigns: results, charts and the results CSV |
 
-**Adding a client.**
-
-1. Invite the client from Netlify Identity. Accounts are meant to be
-   invitation-only. The invite email links back to the site, where the client
-   picks a password and lands on the dashboard.
-2. A client with no campaigns sees their account ID on the dashboard. Set
-   `campaigns.manager_id` to that ID for each of their campaigns.
-3. To see every campaign yourself, give your own Identity user the `admin` role.
+Any campaign id the user can't see returns the same `404` as a missing one,
+so the API doesn't reveal which campaigns exist. The admin role is
+re-confirmed with the Identity admin API on every request, so removing it (or
+deleting the account) takes effect immediately rather than when the session
+token expires.
 
 Password resets work from the "Forgot your password?" link on the login form.
 Login runs only on Netlify deploys (Netlify Identity doesn't run under `netlify
 dev` or plain `vite`).
+
+## Admin portal
+
+Admins manage everything from `/dashboard/admin`, served by
+`netlify/functions/admin.mts`. Every admin API request re-checks the admin
+role, and requests that change data must come from a page on this site and
+send JSON.
+
+- **Clients**: onboard a client (optionally inviting its main contact with
+  viewer or analyst access in the same step), edit its details and admin-only
+  notes, and delete it once it has no campaigns.
+- **People & access**: invite people by email (Identity sends the invite),
+  re-send pending invites, grant or change a person's access to each client,
+  make someone an admin or remove the role, and delete accounts. You can't
+  remove your own admin role or delete your own account.
+- **Campaigns**: create a campaign for a client with its options, then
+  configure it:
+  - publishing status: `draft` (hidden from the public; admins can preview the
+    poll), `live` (open for votes) or `closed` (visible, no new votes);
+  - the question and which client it belongs to;
+  - branding (client name, intro, accent colour, logo, heading font,
+    disclosure) with a preview, or the raw metadata JSON;
+  - options: add, edit (description, tags, details, swatch colour, image),
+    reorder and delete;
+  - duplicate as a new draft, reset all votes, or delete the campaign.
+
+**First admin.** The first admin has to be set up by hand: invite yourself
+from Netlify Identity, accept the invite, then add the `admin` role to your
+user in Identity. Everyone after that can be onboarded from the portal.
+
+**Existing data.** The migration that added clients filed every existing
+campaign under a client named after its branding (`metadata.client`), so the
+demo campaign belongs to "Larkspur Outdoor Co.". Anyone who was linked to a
+campaign through `manager_id` became an `analyst` member of its client.
 
 ## Caching
 

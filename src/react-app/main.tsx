@@ -30,6 +30,9 @@ function AppRouter() {
 		);
 	}
 	if (route.name === "home") return <App />;
+	if (route.name === "admin") {
+		return <DashboardPage campaignId={null} admin={route.page} />;
+	}
 	if (
 		route.name === "dashboard" ||
 		route.name === "dashboard-campaign" ||

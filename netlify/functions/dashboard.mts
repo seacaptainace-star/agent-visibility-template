@@ -1,79 +1,49 @@
 // Client dashboard API: the full results of each campaign, for signed-in
-// clients only. The public voting API (votes.mts) never returns counts; this
-// is the only place they can be read.
+// clients and admins only. The public voting API (votes.mts) never returns
+// counts; this is the only place they can be read.
 //
-//   GET /api/dashboard/campaigns        The campaigns the signed-in user can see, with headline numbers.
-//   GET /api/dashboard/campaigns/<id>   Full metrics for one of those campaigns.
+//   GET /api/dashboard/campaigns               The campaigns the signed-in user can see, with headline numbers.
+//   GET /api/dashboard/campaigns/<id>          Full metrics for one of those campaigns.
+//   GET /api/dashboard/campaigns/<id>/export   Every vote in the campaign as CSV (analysts and admins).
 //
 // Access is decided per request from the Netlify Identity session (the
-// `nf_jwt` cookie set when the client logs in on /dashboard):
+// `nf_jwt` cookie set when the user logs in on /dashboard), see
+// netlify/lib/access.mts:
 //
 //   - A user with the `admin` role sees every campaign.
-//   - Anyone else sees only the campaigns whose `manager_id` is their Identity
-//     user id. Link a client to a campaign by setting campaigns.manager_id to
-//     the account id shown on their dashboard.
+//   - Anyone else sees only the campaigns of the clients they are a member of.
+//     Admins add members in the admin portal (/dashboard/admin).
 //
 // Not signed in -> 401. A campaign that doesn't exist and a campaign that
 // belongs to someone else both return the same 404, so the API never reveals
 // which campaign ids exist.
-import { getDatabase } from "@netlify/database";
-import { getUser, type User } from "@netlify/identity";
 import type { Config, Context } from "@netlify/functions";
+import {
+	type AccessLevel,
+	type Viewer,
+	campaignAccess,
+	canExportVotes,
+	currentViewer,
+	errorResponse,
+	json,
+	parseId,
+	privateNoStore,
+	rows,
+	sql,
+	toIso,
+} from "../lib/access.mts";
 
-const ADMIN_ROLE = "admin";
 // Number of days (including today, in UTC) covered by the votes-per-day series.
 const DAILY_WINDOW_DAYS = 14;
-
-// Results are per user and private: never let a shared cache keep them.
-const privateNoStore = { "Cache-Control": "private, no-store", Vary: "Cookie" };
-
-let connection: ReturnType<typeof getDatabase> | undefined;
-function sql() {
-	connection ??= getDatabase();
-	return connection.sql;
-}
-
-function json(body: unknown, status = 200): Response {
-	return Response.json(body, { status, headers: privateNoStore });
-}
-
-function errorResponse(status: number, error: string, message: string): Response {
-	return json({ error, message }, status);
-}
-
-function parseId(value: unknown): number | null {
-	if (typeof value !== "string" || !/^\d+$/.test(value)) return null;
-	const id = Number(value);
-	return Number.isSafeInteger(id) && id >= 1 && id <= 2_147_483_647 ? id : null;
-}
-
-/**
- * Roles are server-controlled (app_metadata), so a user can't grant them to
- * themselves. They are read from `app_metadata.roles`, where the Netlify UI
- * stores them, and from `app_metadata.authorization.roles`, the project's
- * configured roles path.
- */
-function rolesOf(user: User): Set<string> {
-	const roles = new Set<string>(user.roles ?? []);
-	const authorization = (user.appMetadata as { authorization?: { roles?: unknown } } | undefined)
-		?.authorization;
-	if (Array.isArray(authorization?.roles)) {
-		for (const role of authorization.roles) if (typeof role === "string") roles.add(role);
-	}
-	return roles;
-}
-
-type Viewer = { id: string; email: string | null; isAdmin: boolean };
-
-function toViewer(user: User): Viewer {
-	return { id: user.id, email: user.email ?? null, isAdmin: rolesOf(user).has(ADMIN_ROLE) };
-}
 
 type CampaignSummaryRow = {
 	id: number;
 	name: string;
 	metadata: unknown;
-	manager_id: string;
+	status: string;
+	client_id: number | null;
+	client_name: string | null;
+	access: AccessLevel | null;
 	options: number;
 	total_votes: number;
 	unique_voters: number;
@@ -84,46 +54,50 @@ async function listCampaigns(viewer: Viewer): Promise<CampaignSummaryRow[]> {
 	// Per-campaign aggregates are computed in subqueries so the option count and
 	// the vote counts don't multiply each other through the joins.
 	return viewer.isAdmin
-		? ((await sql()`
-			SELECT c.id, c.name, c.metadata, c.manager_id,
+		? rows<CampaignSummaryRow>(sql()`
+			SELECT c.id, c.name, c.metadata, c.status, c.client_id, cl.name AS client_name,
+				NULL AS access,
 				(SELECT COUNT(*)::int FROM options oc WHERE oc.campaign_id = c.id) AS options,
 				COUNT(v.user_id)::int AS total_votes,
 				COUNT(DISTINCT v.user_id)::int AS unique_voters,
 				MAX(v.created_at) AS last_vote_at
 			FROM campaigns c
+			LEFT JOIN clients cl ON cl.id = c.client_id
 			LEFT JOIN options o ON o.campaign_id = c.id
 			LEFT JOIN votes v ON v.option_id = o.id
-			GROUP BY c.id
+			GROUP BY c.id, cl.name
 			ORDER BY c.id
-		`) as CampaignSummaryRow[])
-		: ((await sql()`
-			SELECT c.id, c.name, c.metadata, c.manager_id,
+		`)
+		: rows<CampaignSummaryRow>(sql()`
+			SELECT c.id, c.name, c.metadata, c.status, c.client_id, cl.name AS client_name,
+				m.access,
 				(SELECT COUNT(*)::int FROM options oc WHERE oc.campaign_id = c.id) AS options,
 				COUNT(v.user_id)::int AS total_votes,
 				COUNT(DISTINCT v.user_id)::int AS unique_voters,
 				MAX(v.created_at) AS last_vote_at
 			FROM campaigns c
+			JOIN client_members m ON m.client_id = c.client_id AND m.user_id = ${viewer.id}
+			LEFT JOIN clients cl ON cl.id = c.client_id
 			LEFT JOIN options o ON o.campaign_id = c.id
 			LEFT JOIN votes v ON v.option_id = o.id
-			WHERE c.manager_id = ${viewer.id}
-			GROUP BY c.id
+			GROUP BY c.id, cl.name, m.access
 			ORDER BY c.id
-		`) as CampaignSummaryRow[]);
+		`);
 }
 
-function toIso(value: unknown): string | null {
-	if (value === null || value === undefined) return null;
-	const date = value instanceof Date ? value : new Date(String(value));
-	return Number.isNaN(date.getTime()) ? null : date.toISOString();
+function clientRef(id: number | null, name: string | null) {
+	return id === null ? null : { id, name: name ?? `Client ${id}` };
 }
 
 function summary(row: CampaignSummaryRow, viewer: Viewer) {
+	const access = viewer.isAdmin ? "admin" : (row.access ?? "viewer");
 	return {
 		id: row.id,
 		name: row.name,
 		metadata: row.metadata ?? {},
-		// Only admins need to see who a campaign is assigned to.
-		...(viewer.isAdmin ? { managerId: row.manager_id } : {}),
+		status: row.status,
+		client: clientRef(row.client_id, row.client_name),
+		access,
 		options: row.options,
 		totalVotes: row.total_votes,
 		uniqueVoters: row.unique_voters,
@@ -132,10 +106,10 @@ function summary(row: CampaignSummaryRow, viewer: Viewer) {
 }
 
 async function handleList(viewer: Viewer): Promise<Response> {
-	const rows = await listCampaigns(viewer);
+	const list = await listCampaigns(viewer);
 	return json({
 		viewer,
-		campaigns: rows.map((row) => summary(row, viewer)),
+		campaigns: list.map((row) => summary(row, viewer)),
 		generatedAt: new Date().toISOString(),
 	});
 }
@@ -158,20 +132,12 @@ type TotalsRow = {
 	last_vote_at: unknown;
 };
 
-/** Runs a query (the query builder returns a thenable) and types its rows. */
-async function rows<T>(query: PromiseLike<unknown>): Promise<T[]> {
-	return (await query) as T[];
-}
-
 async function handleDetail(viewer: Viewer, campaignId: number): Promise<Response> {
-	const [campaign] = (await sql()`
-		SELECT id, name, metadata, manager_id FROM campaigns WHERE id = ${campaignId}
-	`) as { id: number; name: string; metadata: unknown; manager_id: string }[];
-	if (!campaign || (!viewer.isAdmin && campaign.manager_id !== viewer.id)) {
-		return errorResponse(404, "campaign_not_found", "No campaign with that id is linked to your account.");
-	}
+	const found = await campaignAccess(viewer, campaignId);
+	if (!found) return notLinked();
+	const { campaign, access } = found;
 
-	const [options, [totals], daily] = await Promise.all([
+	const [options, [totals], daily, breadth] = await Promise.all([
 		rows<OptionMetricsRow>(sql()`
 			SELECT o.id, o.title, o.metadata,
 				COUNT(v.user_id)::int AS votes,
@@ -180,7 +146,7 @@ async function handleDetail(viewer: Viewer, campaignId: number): Promise<Respons
 			LEFT JOIN votes v ON v.option_id = o.id
 			WHERE o.campaign_id = ${campaignId}
 			GROUP BY o.id
-			ORDER BY o.id
+			ORDER BY o.position, o.id
 		`),
 		// An aggregate without GROUP BY always returns exactly one row.
 		rows<TotalsRow>(sql()`
@@ -213,17 +179,33 @@ async function handleDetail(viewer: Viewer, campaignId: number): Promise<Respons
 			GROUP BY d.day
 			ORDER BY d.day
 		`),
+		// How many options each voter backed: 1 option, 2 options, …
+		rows<{ picks: number; voters: number }>(sql()`
+			SELECT per_voter.picks, COUNT(*)::int AS voters
+			FROM (
+				SELECT v.user_id, COUNT(*)::int AS picks
+				FROM votes v
+				JOIN options o ON o.id = v.option_id
+				WHERE o.campaign_id = ${campaignId}
+				GROUP BY v.user_id
+			) AS per_voter
+			GROUP BY per_voter.picks
+			ORDER BY per_voter.picks
+		`),
 	]);
 
 	const totalVotes = totals?.total_votes ?? 0;
 	const uniqueVoters = totals?.unique_voters ?? 0;
 	return json({
 		viewer,
+		access,
+		permissions: { exportVotes: canExportVotes(access) },
 		campaign: {
 			id: campaign.id,
 			name: campaign.name,
 			metadata: campaign.metadata ?? {},
-			...(viewer.isAdmin ? { managerId: campaign.manager_id } : {}),
+			status: campaign.status,
+			client: clientRef(campaign.client_id, campaign.client_name),
 		},
 		totals: {
 			totalVotes,
@@ -248,10 +230,63 @@ async function handleDetail(viewer: Viewer, campaignId: number): Promise<Respons
 			voterShare: uniqueVoters > 0 ? option.votes / uniqueVoters : 0,
 			lastVoteAt: toIso(option.last_vote_at),
 		})),
+		breadth,
 		daily,
 		dailyTimeZone: "UTC",
 		generatedAt: new Date().toISOString(),
 	});
+}
+
+function csvField(value: string | number | null): string {
+	const text = value === null ? "" : String(value);
+	// Quote every field, and defuse values a spreadsheet would run as a formula.
+	const safe = /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
+	return `"${safe.replace(/"/g, '""')}"`;
+}
+
+/**
+ * Every vote in the campaign, oldest first. Voter ids are replaced with a
+ * pseudonym derived from the campaign and the id, so rows from the same voter
+ * can be grouped without exposing the id stored in their browser, and the
+ * same voter can't be matched across campaigns.
+ */
+async function handleExport(viewer: Viewer, campaignId: number): Promise<Response> {
+	const found = await campaignAccess(viewer, campaignId);
+	if (!found) return notLinked();
+	if (!canExportVotes(found.access)) {
+		return errorResponse(
+			403,
+			"export_not_allowed",
+			"Your access to this client doesn't include the vote-level export. Ask an administrator for analyst access.",
+		);
+	}
+	const votes = await rows<{ created_at: unknown; option_id: number; title: string; voter: string }>(sql()`
+		SELECT v.created_at, o.id AS option_id, o.title,
+			substr(encode(sha256(convert_to(${String(campaignId)}::text || ':' || v.user_id, 'UTF8')), 'hex'), 1, 16) AS voter
+		FROM votes v
+		JOIN options o ON o.id = v.option_id
+		WHERE o.campaign_id = ${campaignId}
+		ORDER BY v.created_at NULLS FIRST, o.id, voter
+	`);
+	const header = ["Voted at (UTC)", "Option id", "Option", "Voter"];
+	const lines = [
+		header.map(csvField).join(","),
+		...votes.map((vote) =>
+			[toIso(vote.created_at), vote.option_id, vote.title, vote.voter].map(csvField).join(","),
+		),
+	];
+	return new Response(`${lines.join("\r\n")}\r\n`, {
+		status: 200,
+		headers: {
+			...privateNoStore,
+			"Content-Type": "text/csv; charset=utf-8",
+			"Content-Disposition": `attachment; filename="campaign-${campaignId}-votes.csv"`,
+		},
+	});
+}
+
+function notLinked(): Response {
+	return errorResponse(404, "campaign_not_found", "No campaign with that id is linked to your account.");
 }
 
 export default async (req: Request, context: Context): Promise<Response> => {
@@ -262,11 +297,10 @@ export default async (req: Request, context: Context): Promise<Response> => {
 		});
 	}
 	try {
-		const user = await getUser();
-		if (!user) {
+		const viewer = await currentViewer({ verifyAdmin: true });
+		if (!viewer) {
 			return errorResponse(401, "unauthorized", "Log in to see campaign results.");
 		}
-		const viewer = toViewer(user);
 
 		const rawId = context.params?.campaignId;
 		if (rawId === undefined) return await handleList(viewer);
@@ -274,7 +308,8 @@ export default async (req: Request, context: Context): Promise<Response> => {
 		if (campaignId === null) {
 			return errorResponse(400, "invalid_campaign_id", "The campaign id must be a positive integer.");
 		}
-		return await handleDetail(viewer, campaignId);
+		const isExport = new URL(req.url).pathname.replace(/\/+$/, "").endsWith("/export");
+		return isExport ? await handleExport(viewer, campaignId) : await handleDetail(viewer, campaignId);
 	} catch (error) {
 		console.error("dashboard API error", error);
 		return errorResponse(500, "internal_error", "Something went wrong while loading the results.");
@@ -282,5 +317,9 @@ export default async (req: Request, context: Context): Promise<Response> => {
 };
 
 export const config: Config = {
-	path: ["/api/dashboard/campaigns", "/api/dashboard/campaigns/:campaignId"],
+	path: [
+		"/api/dashboard/campaigns",
+		"/api/dashboard/campaigns/:campaignId",
+		"/api/dashboard/campaigns/:campaignId/export",
+	],
 };

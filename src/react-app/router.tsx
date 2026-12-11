@@ -8,6 +8,13 @@
 //   /vote?campaignId=<id>   Older link format, redirected to /vote/<id>.
 //   /dashboard         Client dashboard: the signed-in client's campaigns.
 //   /dashboard/<id>    Full results for campaign <id> (login required).
+//   /dashboard/admin   Admin portal (admin role required), with sub-pages:
+//     /dashboard/admin                     Clients
+//     /dashboard/admin/clients/<id>        One client: details, people, campaigns
+//     /dashboard/admin/campaigns           Every campaign
+//     /dashboard/admin/campaigns/new       Create a campaign (?clientId=<id> preselects)
+//     /dashboard/admin/campaigns/<id>      Configure a campaign and its options
+//     /dashboard/admin/people              Identity users, invites and roles
 //
 // Deep links work on Netlify because `_redirects` serves index.html for every
 // path that isn't a file, and the router picks the page from the URL.
@@ -30,7 +37,30 @@ export type Route =
 	| { name: "poll-invalid"; raw: string }
 	| { name: "dashboard" }
 	| { name: "dashboard-campaign"; campaignId: number }
-	| { name: "dashboard-invalid"; raw: string };
+	| { name: "dashboard-invalid"; raw: string }
+	| { name: "admin"; page: AdminPage };
+
+/** A page of the admin portal. */
+export type AdminPage =
+	| { view: "clients" }
+	| { view: "client"; clientId: number }
+	| { view: "campaigns" }
+	| { view: "new-campaign"; clientId: number | null }
+	| { view: "campaign"; campaignId: number }
+	| { view: "people" }
+	| { view: "invalid" };
+
+export const ADMIN_PATH = "/dashboard/admin";
+
+export const adminPaths = {
+	clients: () => ADMIN_PATH,
+	client: (id: number) => `${ADMIN_PATH}/clients/${id}`,
+	campaigns: () => `${ADMIN_PATH}/campaigns`,
+	newCampaign: (clientId?: number) =>
+		`${ADMIN_PATH}/campaigns/new${clientId ? `?clientId=${clientId}` : ""}`,
+	campaign: (id: number) => `${ADMIN_PATH}/campaigns/${id}`,
+	people: () => `${ADMIN_PATH}/people`,
+};
 
 export function pollPath(campaignId: number): string {
 	return `/vote/${campaignId}`;
@@ -58,7 +88,41 @@ function decode(segment: string): string {
 	}
 }
 
-function matchDashboard(path: string): Route {
+function matchAdmin(path: string, search: string): AdminPage {
+	const parts = path
+		.slice(ADMIN_PATH.length)
+		.split("/")
+		.filter(Boolean)
+		.map(decode);
+	if (parts.length === 0) return { view: "clients" };
+	const [section, raw, ...extra] = parts;
+	if (extra.length > 0) return { view: "invalid" };
+	if (section === "people" && raw === undefined) return { view: "people" };
+	if (section === "clients") {
+		if (raw === undefined) return { view: "clients" };
+		const clientId = parseCampaignId(raw);
+		return clientId === null ? { view: "invalid" } : { view: "client", clientId };
+	}
+	if (section === "campaigns") {
+		if (raw === undefined) return { view: "campaigns" };
+		if (raw === "new") {
+			return {
+				view: "new-campaign",
+				clientId: parseCampaignId(new URLSearchParams(search).get("clientId") ?? ""),
+			};
+		}
+		const campaignId = parseCampaignId(raw);
+		return campaignId === null
+			? { view: "invalid" }
+			: { view: "campaign", campaignId };
+	}
+	return { view: "invalid" };
+}
+
+function matchDashboard(path: string, search: string): Route {
+	if (path === ADMIN_PATH || path.startsWith(`${ADMIN_PATH}/`)) {
+		return { name: "admin", page: matchAdmin(path, search) };
+	}
 	const rest = path.slice(DASHBOARD_PATH.length + 1);
 	if (!rest) return { name: "dashboard" };
 	const raw = decode(rest);
@@ -71,7 +135,7 @@ function matchDashboard(path: string): Route {
 export function matchRoute(pathname: string, search: string): Route {
 	const path = pathname.replace(/\/+$/, "") || "/";
 	if (path === DASHBOARD_PATH || path.startsWith(`${DASHBOARD_PATH}/`)) {
-		return matchDashboard(path);
+		return matchDashboard(path, search);
 	}
 	if (path !== "/vote" && !path.startsWith("/vote/")) return { name: "home" };
 
