@@ -153,7 +153,8 @@ serves a small voting API backed by Netlify Database. The tables are defined in
 
 - `campaigns`: one per PR-firm client. Each has a `manager_id` (the
   campaigner who runs it), a `name`, and `metadata` JSON for custom branding.
-- `options`: the choices in a campaign. Every option belongs to exactly one campaign.
+- `options`: the choices in a campaign. Every option belongs to exactly one
+  campaign and has a `title` and `metadata` JSON (see below).
 - `votes`: one row per user per option. The `(user_id, option_id)` primary
   key rejects duplicate votes.
 
@@ -172,6 +173,25 @@ Responses:
 - `400`: `campaignId` or `optionId` is not a positive integer, or `userId` is missing, empty or over 200 characters.
 - `404`: the campaign doesn't exist (`GET`), or the option isn't part of that campaign (`POST`).
 - `409`: that user already voted for that option.
+
+### Option metadata
+
+Each option's `metadata` column (`JSONB`, defaulting to `{}`, never null) holds
+whatever a client needs on its choices without a schema change. Examples are
+candidate parameters, policy tags or branding attributes:
+
+```json
+{
+	"description": "Leans into slow travel and multi-day routes.",
+	"candidate": { "party": "Independent", "district": "4" },
+	"policyTags": ["housing", "transit"],
+	"branding": { "color": "#c2552d", "imageUrl": "https://example.com/a.png" }
+}
+```
+
+The voting API returns each option's `metadata` as stored, so any key is
+available to the page. The built-in voting page currently displays only
+`description`. Other keys are kept and passed through for your own UI to use.
 
 ### Voting page
 
