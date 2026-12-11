@@ -145,6 +145,34 @@ at 100 KB, and the store holds up to 100 resources. Call `POST /api/refresh`
 | GET    | `/.well-known/web-bot-auth/directory` | Trusted agent keys _(if enabled)_                            |
 | POST   | `/api/identity`                       | Verify a signed agent request _(if enabled)_                 |
 
+## Voting API (Netlify)
+
+When deployed on Netlify, a Netlify Function at `netlify/functions/votes.mts`
+serves a small voting API backed by Netlify Database. The tables are defined in
+`prisma/schema.prisma`:
+
+- `campaigns`: one per PR-firm client. Each has a `manager_id` (the
+  campaigner who runs it), a `name`, and `metadata` JSON for custom branding.
+- `options`: the choices in a campaign. Every option belongs to exactly one campaign.
+- `votes`: one row per user per option. The `(user_id, option_id)` primary
+  key rejects duplicate votes.
+
+Every request names a campaign, so tallies and votes never cross between
+clients. Responses are never cached, so polling the `GET` endpoint gives live tallies.
+
+| Method | Path                                    | Description                                                                 |
+| ------ | --------------------------------------- | --------------------------------------------------------------------------- |
+| GET    | `/api/votes?campaignId=<id>`            | The campaign (name, branding) and each of its options with its vote count   |
+| GET    | `/api/votes?campaignId=<id>&userId=<id>` | Same, plus `votedOptionIds`: the options in it that user has voted for     |
+| POST   | `/api/votes`                            | Register a vote: `{ "campaignId": 1, "userId": "abc", "optionId": 1 }`      |
+
+Responses:
+
+- `201`: vote saved. Returns the vote and the option's new count.
+- `400`: `campaignId` or `optionId` is not a positive integer, or `userId` is missing, empty or over 200 characters.
+- `404`: the campaign doesn't exist (`GET`), or the option isn't part of that campaign (`POST`).
+- `409`: that user already voted for that option.
+
 ## Caching
 
 Enrichment is the expensive step (one Workers AI call per page), so results are
