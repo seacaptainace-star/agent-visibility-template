@@ -22,26 +22,79 @@ interface Resource {
 	category: string | null;
 }
 
+/**
+ * Default metadata used when `/api/site` is unavailable — for example when
+ * the frontend is deployed without the Cloudflare Worker, where the SPA
+ * fallback answers `/api/site` with index.html. Mirrors the defaults in
+ * wrangler.jsonc so the page renders the same either way.
+ */
+const FALLBACK_SITE_INFO: SiteInfo = {
+	site: {
+		name: "Acme Docs",
+		description: "Product documentation for the Acme platform.",
+		origin: typeof window !== "undefined" ? window.location.origin : "",
+	},
+	webBotAuthEnabled: false,
+	surfaces: [
+		{ id: "llms-txt", label: "llms.txt", path: "/llms.txt", kind: "text" },
+		{
+			id: "llms-full",
+			label: "llms-full.txt",
+			path: "/llms-full.txt",
+			kind: "text",
+		},
+		{ id: "index-json", label: "index.json", path: "/index.json", kind: "json" },
+		{ id: "robots", label: "robots.txt", path: "/robots.txt", kind: "text" },
+		{ id: "jsonld", label: "JSON-LD", path: "/jsonld", kind: "json" },
+	],
+};
+
+/** True when a response is an HTML page (e.g. the SPA fallback), not data. */
+function isHtmlResponse(response: Response): boolean {
+	return (response.headers.get("content-type") ?? "").includes("text/html");
+}
+
+function isSiteInfo(value: unknown): value is SiteInfo {
+	if (!value || typeof value !== "object") return false;
+	const v = value as Partial<SiteInfo>;
+	return (
+		!!v.site &&
+		typeof v.site.name === "string" &&
+		typeof v.site.description === "string" &&
+		Array.isArray(v.surfaces)
+	);
+}
+
 function useSiteInfo() {
-	const [info, setInfo] = useState<SiteInfo | null>(null);
-	const [error, setError] = useState<string | null>(null);
+	const [info, setInfo] = useState<SiteInfo>(FALLBACK_SITE_INFO);
+	const [usingFallback, setUsingFallback] = useState(false);
 	const [loading, setLoading] = useState(true);
 	useEffect(() => {
 		async function loadSiteInfo() {
 			try {
 				const response = await fetch("/api/site");
-				if (!response.ok) {
-					throw new Error(
-						`/api/site returned ${response.status} ${response.statusText}`.trim(),
-					);
+				if (!response.ok || isHtmlResponse(response)) {
+					throw new Error("/api/site is unavailable");
 				}
-				setInfo(await response.json());
-				setError(null);
-			} catch (error) {
-				setInfo(null);
-				setError(
-					error instanceof Error ? error.message : "Could not load /api/site.",
-				);
+				const data: unknown = await response.json();
+				if (!isSiteInfo(data)) {
+					throw new Error("/api/site returned unexpected data");
+				}
+				setInfo({
+					site: {
+						name: data.site.name || FALLBACK_SITE_INFO.site.name,
+						description:
+							data.site.description || FALLBACK_SITE_INFO.site.description,
+						origin: data.site.origin || FALLBACK_SITE_INFO.site.origin,
+					},
+					webBotAuthEnabled: data.webBotAuthEnabled === true,
+					surfaces: data.surfaces,
+				});
+				setUsingFallback(false);
+			} catch {
+				// Missing metadata is not fatal: render with the defaults instead.
+				setInfo(FALLBACK_SITE_INFO);
+				setUsingFallback(true);
 			} finally {
 				setLoading(false);
 			}
@@ -49,7 +102,7 @@ function useSiteInfo() {
 
 		void loadSiteInfo();
 	}, []);
-	return { info, loading, error };
+	return { info, loading, usingFallback };
 }
 
 function SurfacePreview({ surface }: { surface: Surface }) {
@@ -64,6 +117,11 @@ function SurfacePreview({ surface }: { surface: Surface }) {
 		setError(null);
 		try {
 			const res = await fetch(surface.path);
+			if (isHtmlResponse(res)) {
+				throw new Error(
+					`${surface.path} is not served by this deployment (it requires the Worker backend).`,
+				);
+			}
 			if (!res.ok) {
 				throw new Error(
 					`${surface.path} returned ${res.status} ${res.statusText}`.trim(),
@@ -147,7 +205,7 @@ function SurfacePreview({ surface }: { surface: Surface }) {
 }
 
 export default function App() {
-	const { info, loading: siteLoading, error: siteError } = useSiteInfo();
+	const { info, loading: siteLoading, usingFallback } = useSiteInfo();
 	const [resources, setResources] = useState<Resource[]>([]);
 	const [resourcesLoading, setResourcesLoading] = useState(true);
 	const [resourcesError, setResourcesError] = useState<string | null>(null);
@@ -156,6 +214,11 @@ export default function App() {
 		async function loadResources() {
 			try {
 				const response = await fetch("/api/resources");
+				if (isHtmlResponse(response)) {
+					throw new Error(
+						"/api/resources is not served by this deployment (it requires the Worker backend).",
+					);
+				}
 				if (!response.ok) {
 					throw new Error(
 						`/api/resources returned ${response.status} ${response.statusText}`.trim(),
@@ -187,18 +250,6 @@ export default function App() {
 		);
 	}
 
-	if (!info) {
-		return (
-			<main className="container">
-				<div className="error" role="alert">
-					<strong>Could not load site metadata.</strong>
-					<p>{siteError ?? "The /api/site response was empty."}</p>
-					<p>Refresh the page or check the Worker logs for /api/site.</p>
-				</div>
-			</main>
-		);
-	}
-
 	return (
 		<main className="container">
 			<header>
@@ -209,6 +260,12 @@ export default function App() {
 					One enriched content store, served to AI agents through every
 					discovery surface below — generated by Workers AI, cached in KV.
 				</p>
+				{usingFallback && (
+					<p className="muted">
+						Live site metadata is unavailable on this deployment, so default
+						metadata is shown.
+					</p>
+				)}
 			</header>
 
 			<section>
