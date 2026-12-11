@@ -39,7 +39,12 @@ model Option {
   campaignId Int      @map("campaign_id")
   campaign   Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
   title      String
-  // Free-form data for the option (description, image, colour, ordering, …).
+  // Flexible, client-specific data for this choice, stored as JSONB. Use it
+  // for anything that varies between clients without a schema change, e.g.
+  // candidate parameters, policy tags or branding attributes:
+  //   { "description": "…", "candidate": { "party": "…", "district": "…" },
+  //     "policyTags": ["housing", "transit"], "branding": { "color": "#c2552d" } }
+  // It is never null: an option with nothing stored has `{}`.
   metadata   Json     @default("{}")
   votes      Vote[]
 
