@@ -19,13 +19,31 @@ generator client {
   output   = "../src/generated/prisma"
 }
 
-model Option {
-  id       Int    @id @default(autoincrement())
-  title    String
-  // Free-form data for the option (description, image, colour, ordering, …).
-  metadata Json   @default("{}")
-  votes    Vote[]
+// A campaign belongs to one client of a PR firm and is the tenant boundary:
+// every option, and through it every vote, belongs to exactly one campaign.
+model Campaign {
+  id        Int      @id @default(autoincrement())
+  // The campaigner who manages this campaign.
+  managerId String   @map("manager_id")
+  name      String
+  // Custom branding for the campaign (logo, colours, fonts, …).
+  metadata  Json     @default("{}")
+  options   Option[]
 
+  @@index([managerId])
+  @@map("campaigns")
+}
+
+model Option {
+  id         Int      @id @default(autoincrement())
+  campaignId Int      @map("campaign_id")
+  campaign   Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  title      String
+  // Free-form data for the option (description, image, colour, ordering, …).
+  metadata   Json     @default("{}")
+  votes      Vote[]
+
+  @@index([campaignId])
   @@map("options")
 }
 
