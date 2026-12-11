@@ -58,6 +58,8 @@
 		"build": "tsc -b && vite build",
 		"cf-typegen": "wrangler types",
 		"check": "tsc -b && vite build && wrangler deploy --dry-run",
+		"db:validate": "npx -y prisma@7.10.1 validate",
+		"db:diff": "npx -y prisma@7.10.1 migrate diff --from-config-datasource --to-schema prisma/schema.prisma --script",
 		"deploy": "npm run build && wrangler deploy",
 		"dev": "vite",
 		"preview": "npm run build && vite preview",

@@ -1,0 +1,42 @@
+// Prisma schema for the voting data model.
+//
+// This file is the source of truth for the `options` and `votes` tables. The
+// database is Netlify Database (managed Postgres), which provides its
+// connection string to the site automatically as NETLIFY_DB_URL — there is no
+// connection string to configure by hand.
+//
+// Schema changes are applied by Netlify, not by the build command: every
+// change here must be saved as a SQL migration in netlify/database/migrations/
+// (`npm run db:diff` prints the SQL that brings the database up to date with
+// this file). Netlify applies pending migrations before each deploy goes live.
+
+datasource db {
+  provider = "postgresql"
+}
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+model Option {
+  id       Int    @id @default(autoincrement())
+  title    String
+  // Free-form data for the option (description, image, colour, ordering, …).
+  metadata Json   @default("{}")
+  votes    Vote[]
+
+  @@map("options")
+}
+
+model Vote {
+  userId   String @map("user_id")
+  optionId Int    @map("option_id")
+  option   Option @relation(fields: [optionId], references: [id], onDelete: Cascade)
+
+  // One row per (user, option): the primary key itself rejects a second vote
+  // from the same user for the same option.
+  @@id([userId, optionId])
+  @@index([optionId])
+  @@map("votes")
+}
