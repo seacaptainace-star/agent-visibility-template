@@ -45,49 +45,6 @@
 	gap: 1rem;
 }
 
-.vb-share {
-	font: inherit;
-	font-size: 0.8rem;
-	font-weight: 600;
-	padding: 0.4rem 0.85rem;
-	border-radius: 999px;
-	border: 1.5px solid var(--vb-rule);
-	background: transparent;
-	color: var(--vb-ink);
-	cursor: pointer;
-	transition:
-		border-color 160ms ease,
-		background-color 160ms ease;
-}
-
-.vb-share:hover {
-	border-color: var(--vb-ink);
-}
-
-.vb-share:focus-visible {
-	outline: 2px solid var(--vb-ink);
-	outline-offset: 2px;
-}
-
-.vb-share-manual {
-	max-width: 860px;
-	margin: -1.5rem auto 2rem;
-	font-size: 0.85rem;
-	color: var(--vb-muted);
-}
-
-.vb-share-manual input {
-	font: inherit;
-	font-family: "IBM Plex Mono", ui-monospace, monospace;
-	width: min(28rem, 100%);
-	margin-top: 0.35rem;
-	padding: 0.4rem 0.6rem;
-	border: 1px solid var(--vb-rule);
-	border-radius: 4px;
-	background: transparent;
-	color: var(--vb-ink);
-}
-
 .vb-nav span {
 	font-family: "IBM Plex Mono", ui-monospace, monospace;
 	text-transform: uppercase;
