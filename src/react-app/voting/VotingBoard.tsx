@@ -173,6 +173,9 @@ export default function VotingBoard({
 					tone: "info",
 					text: `You had already voted for “${title}”. It is counted once.`,
 				});
+			} else if (error instanceof VotesApiError && error.code === "campaign_closed") {
+				setSelectedId(null);
+				setFeedback({ tone: "info", text: "Voting in this poll has closed." });
 			} else if (error instanceof VotesApiError && error.status === 404) {
 				setSelectedId(null);
 				setFeedback({
@@ -232,7 +235,12 @@ export default function VotingBoard({
 	if (brand.fontFamily) {
 		style["--vb-display"] = `${brand.fontFamily}, Georgia, serif`;
 	}
-	const selected = options.find((option) => option.id === selectedId) ?? null;
+	// Draft polls are only shown to admins as a preview; closed polls stay
+	// readable. Neither accepts votes.
+	const open = campaign.status === "live";
+	const selected = open
+		? (options.find((option) => option.id === selectedId) ?? null)
+		: null;
 	const allVoted = options.length > 0 && options.every((o) => voted.has(o.id));
 	const headingId = `vb-title-${campaign.id}`;
 
@@ -261,6 +269,18 @@ export default function VotingBoard({
 				</div>
 			</header>
 
+			{campaign.status === "draft" && (
+				<p className="vb-banner vb-banner-draft" role="status">
+					Draft preview. Only admins can see this poll, and it doesn't accept
+					votes until it is set live in the admin portal.
+				</p>
+			)}
+			{campaign.status === "closed" && (
+				<p className="vb-banner vb-banner-closed" role="status">
+					Voting in this poll has closed. Thank you to everyone who took part.
+				</p>
+			)}
+
 			{loadError && (
 				<p className="vb-banner" role="status">
 					Couldn't refresh the poll: {loadError.message} Retrying
@@ -271,14 +291,11 @@ export default function VotingBoard({
 			{options.length === 0 ? (
 				<div className="vb-empty">
 					<p className="vb-empty-title">No options yet</p>
-					<p>
-						Add rows to the <code>options</code> table with{" "}
-						<code>campaign_id = {campaign.id}</code> and they appear here.
-					</p>
+					<p>Options added to this campaign in the admin portal appear here.</p>
 				</div>
 			) : (
 				<form className="vb-form" onSubmit={handleSubmit}>
-					<fieldset className="vb-fieldset" disabled={submitting}>
+					<fieldset className="vb-fieldset" disabled={submitting || !open}>
 						<legend className="vb-sr-only">Choose an option to vote for</legend>
 						<ol className="vb-options">
 							{options.map((option, index) => {
@@ -397,7 +414,11 @@ export default function VotingBoard({
 							className="vb-submit"
 							disabled={selected === null || submitting}
 						>
-							{submitting
+							{!open
+								? campaign.status === "closed"
+									? "Voting has closed"
+									: "Voting opens when the poll is live"
+								: submitting
 								? "Submitting…"
 								: selected
 									? `Vote for “${selected.title}”`
@@ -468,11 +489,11 @@ function BoardError({
 		<section className="vb vb-error" role="alert">
 			<p className="vb-client">Campaign {campaignId}</p>
 			<h2 className="vb-title">
-				{notFound ? "This campaign doesn't exist" : "The poll couldn't load"}
+				{notFound ? "This poll isn't available" : "The poll couldn't load"}
 			</h2>
 			<p className="vb-tagline">
 				{notFound
-					? "Check the campaign id in the link. Campaigns are rows in the campaigns table."
+					? "Check the campaign id in the link. The poll may also not be open yet."
 					: unavailable
 						? "The voting API runs as a Netlify Function. Open this page on a Netlify deploy or under netlify dev."
 						: error.message}

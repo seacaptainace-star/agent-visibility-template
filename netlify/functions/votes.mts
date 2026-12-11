@@ -17,8 +17,15 @@
 // The `votes` primary key is (user_id, option_id), so the database itself
 // rejects a second vote from the same user for the same option. That
 // rejection is reported to the client as 409 Conflict.
+//
+// Campaigns have a status set in the admin portal:
+//   draft   Not public: GET and POST answer 404, as for a missing campaign.
+//           Signed-in admins can still GET it, to preview the poll.
+//   live    Open for votes.
+//   closed  The poll can still be viewed, but POST answers 403 campaign_closed.
 import { getDatabase } from "@netlify/database";
 import type { Config } from "@netlify/functions";
+import { currentViewer } from "../lib/access.mts";
 
 const MAX_USER_ID_LENGTH = 200;
 
@@ -30,6 +37,7 @@ type CampaignRow = {
 	id: number;
 	name: string;
 	metadata: unknown;
+	status: "draft" | "live" | "closed";
 };
 
 type OptionRow = {
@@ -84,20 +92,30 @@ function pgErrorCode(error: unknown): string | undefined {
 
 async function getCampaign(campaignId: number): Promise<CampaignRow | undefined> {
 	const [campaign] = (await sql()`
-		SELECT id, name, metadata FROM campaigns WHERE id = ${campaignId}
+		SELECT id, name, metadata, status FROM campaigns WHERE id = ${campaignId}
 	`) as CampaignRow[];
 	return campaign;
 }
 
-// Options are always listed in a fixed order (by id), never by popularity,
-// so the order itself doesn't hint at which option is ahead.
+// Options are always listed in the order set by the admin (position, then
+// id), never by popularity, so the order itself doesn't hint at which option
+// is ahead.
 async function getOptions(campaignId: number): Promise<OptionRow[]> {
 	return (await sql()`
 		SELECT o.id, o.title, o.metadata
 		FROM options o
 		WHERE o.campaign_id = ${campaignId}
-		ORDER BY o.id
+		ORDER BY o.position, o.id
 	`) as OptionRow[];
+}
+
+/** Whether the request comes from a signed-in admin (for draft previews). */
+async function isAdmin(): Promise<boolean> {
+	try {
+		return (await currentViewer({ verifyAdmin: true }))?.isAdmin ?? false;
+	} catch {
+		return false;
+	}
 }
 
 const CAMPAIGN_ID_MESSAGE = "campaignId is required and must be a positive integer.";
@@ -119,7 +137,7 @@ async function handleGet(req: Request): Promise<Response> {
 	}
 
 	const campaign = await getCampaign(campaignId);
-	if (!campaign) {
+	if (!campaign || (campaign.status === "draft" && !(await isAdmin()))) {
 		return errorResponse(404, "campaign_not_found", `Campaign ${campaignId} does not exist.`);
 	}
 	const options = await getOptions(campaignId);
@@ -177,13 +195,15 @@ async function handlePost(req: Request): Promise<Response> {
 		errorResponse(404, "option_not_found", `Option ${optionId} does not exist in campaign ${campaignId}.`);
 
 	// The INSERT only produces a row when the option belongs to the requested
-	// campaign, so a vote can never land on another client's option.
+	// campaign and that campaign is live, so a vote can never land on another
+	// client's option, or in a draft or closed poll.
 	let inserted: unknown[];
 	try {
 		inserted = (await sql()`
 			INSERT INTO votes (user_id, option_id)
 			SELECT ${userId}, o.id FROM options o
-			WHERE o.id = ${optionId} AND o.campaign_id = ${campaignId}
+			JOIN campaigns c ON c.id = o.campaign_id
+			WHERE o.id = ${optionId} AND o.campaign_id = ${campaignId} AND c.status = 'live'
 			RETURNING option_id
 		`) as unknown[];
 	} catch (error) {
@@ -195,7 +215,16 @@ async function handlePost(req: Request): Promise<Response> {
 		if (code === FOREIGN_KEY_VIOLATION) return optionNotFound();
 		throw error;
 	}
-	if (inserted.length === 0) return optionNotFound();
+	if (inserted.length === 0) {
+		const campaign = await getCampaign(campaignId);
+		if (!campaign || campaign.status === "draft") {
+			return errorResponse(404, "campaign_not_found", `Campaign ${campaignId} does not exist.`);
+		}
+		if (campaign.status === "closed") {
+			return errorResponse(403, "campaign_closed", "Voting in this poll has closed.");
+		}
+		return optionNotFound();
+	}
 
 	// Only the vote itself is echoed back: no count for the option.
 	return json({ vote: { campaignId, userId, optionId } }, 201);

@@ -6,6 +6,11 @@ export interface Campaign {
 	id: number;
 	name: string;
 	metadata: Record<string, unknown>;
+	/**
+	 * "live" accepts votes, "closed" doesn't, and "draft" is only returned to
+	 * signed-in admins previewing the poll.
+	 */
+	status: "draft" | "live" | "closed";
 }
 
 export interface PollOption {
@@ -104,6 +109,10 @@ function parsePoll(value: unknown): Poll {
 			id: campaign.id,
 			name: String(campaign.name ?? ""),
 			metadata: asRecord(campaign.metadata),
+			status:
+				campaign.status === "draft" || campaign.status === "closed"
+					? campaign.status
+					: "live",
 		},
 		options,
 		votedOptionIds: Array.isArray(body.votedOptionIds)
