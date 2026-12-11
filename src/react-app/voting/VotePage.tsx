@@ -1,42 +1,121 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Link, pollPath } from "../router";
+import type { Campaign } from "./api";
+import { readCampaignBranding } from "./metadata";
 import VotingBoard from "./VotingBoard";
 
-/** The campaign seeded by the demo migration, shown at /vote. */
-export const DEFAULT_CAMPAIGN_ID = 1;
-
-/**
- * Reads the campaign from `/vote/<id>` (or `/vote?campaignId=<id>`), falling
- * back to the demo campaign. Returns null for an id that isn't a positive
- * integer.
- */
-function campaignIdFromLocation(location: Location): number | null {
-	const fromPath = location.pathname.match(/^\/vote\/([^/]+)\/?$/)?.[1];
-	const raw =
-		fromPath ?? new URLSearchParams(location.search).get("campaignId");
-	if (raw === null || raw === undefined || raw === "") return DEFAULT_CAMPAIGN_ID;
-	const id = Number(raw);
-	return Number.isSafeInteger(id) && id > 0 && id <= 2_147_483_647 ? id : null;
+export interface VotePageProps {
+	/** The campaign from the URL, or null when the URL's id isn't valid. */
+	campaignId: number | null;
 }
 
-export default function VotePage() {
-	const campaignId = campaignIdFromLocation(window.location);
+type ShareState =
+	| { status: "idle" }
+	| { status: "copied" }
+	| { status: "manual"; url: string };
+
+function pageTitle(campaign: Campaign): string {
+	const client = readCampaignBranding(campaign.metadata).client;
+	return `${campaign.name}${client ? ` · ${client}` : ""} · Live poll`;
+}
+
+/**
+ * The dedicated poll page, served at /vote/<campaignId>. Its URL is the link
+ * to share: opening it goes straight to that campaign's live poll.
+ */
+export default function VotePage({ campaignId }: VotePageProps) {
+	const [campaign, setCampaign] = useState<Campaign | null>(null);
+	const [share, setShare] = useState<ShareState>({ status: "idle" });
+	const resetTimer = useRef<number | undefined>(undefined);
+
+	useEffect(() => {
+		document.title = campaign
+			? pageTitle(campaign)
+			: campaignId === null
+				? "Poll not found · Live poll"
+				: "Live poll";
+	}, [campaign, campaignId]);
+
+	useEffect(() => () => window.clearTimeout(resetTimer.current), []);
+
+	const handleCampaign = useCallback((next: Campaign | null) => {
+		setCampaign(next);
+	}, []);
+
+	async function sharePoll() {
+		if (!campaign) return;
+		const url = new URL(pollPath(campaign.id), window.location.origin).href;
+		window.clearTimeout(resetTimer.current);
+		if (typeof navigator.share === "function") {
+			try {
+				await navigator.share({ title: pageTitle(campaign), url });
+				return;
+			} catch (error) {
+				// The visitor closed the share sheet: nothing else to do.
+				if (error instanceof DOMException && error.name === "AbortError") {
+					return;
+				}
+			}
+		}
+		try {
+			await navigator.clipboard.writeText(url);
+			setShare({ status: "copied" });
+			resetTimer.current = window.setTimeout(
+				() => setShare({ status: "idle" }),
+				2500,
+			);
+		} catch {
+			// No clipboard access (e.g. an insecure context): show the link so it
+			// can be copied by hand.
+			setShare({ status: "manual", url });
+		}
+	}
 
 	return (
 		<div className="vb-page">
-			<nav className="vb-nav">
-				<a href="/">← Agent Visibility</a>
-				<span>Live poll</span>
+			<nav className="vb-nav" aria-label="Poll">
+				<Link href="/">← Agent Visibility</Link>
+				<div className="vb-nav-actions">
+					<span>Live poll</span>
+					{campaign && (
+						<button type="button" className="vb-share" onClick={sharePoll}>
+							{share.status === "copied" ? "Link copied" : "Share poll"}
+						</button>
+					)}
+				</div>
 			</nav>
+			{share.status === "manual" && (
+				<p className="vb-share-manual">
+					<label>
+						Copy this link to share the poll:{" "}
+						<input
+							readOnly
+							value={share.url}
+							onFocus={(event) => event.currentTarget.select()}
+							autoFocus
+						/>
+					</label>
+				</p>
+			)}
+			<span className="vb-sr-only" role="status">
+				{share.status === "copied" ? "Poll link copied to the clipboard." : ""}
+			</span>
 			<main>
-				<h1 className="vb-sr-only">Campaign vote</h1>
+				<h1 className="vb-sr-only">
+					{campaign ? `Poll: ${campaign.name}` : "Campaign poll"}
+				</h1>
 				{campaignId === null ? (
 					<section className="vb vb-error" role="alert">
 						<h2 className="vb-title">That isn't a campaign id</h2>
 						<p className="vb-tagline">
-							Campaign links look like <code>/vote/1</code>.
+							Poll links look like <code>{pollPath(1)}</code>.
 						</p>
 					</section>
 				) : (
-					<VotingBoard campaignId={campaignId} />
+					<VotingBoard
+						campaignId={campaignId}
+						onCampaignChange={handleCampaign}
+					/>
 				)}
 			</main>
 		</div>

@@ -1,6 +1,9 @@
 /* Voting board: an editorial "results sheet" look. Display type in Fraunces,
-   figures in IBM Plex Mono, tally bars drawn behind each option. The accent
-   colour comes from the campaign's branding metadata (accentColor). */
+   figures in IBM Plex Mono, tally bars drawn behind each option. Branding
+   comes from metadata (see metadata.ts): the campaign sets --vb-accent and
+   --vb-display on .vb, and an option's own colour sets --vb-option on its row.
+   The custom properties are scoped to one board, so campaigns never share
+   styling. */
 
 .vb-page {
 	--vb-ink: #231d17;
@@ -10,7 +13,7 @@
 	min-height: 100vh;
 	padding: 1.5rem 1.25rem 5rem;
 	background:
-		radial-gradient(1200px 600px at 100% -10%, rgba(194, 85, 45, 0.08), transparent 60%),
+		radial-gradient(1200px 600px at 100% -10%, rgba(35, 29, 23, 0.05), transparent 60%),
 		radial-gradient(900px 500px at -10% 110%, rgba(35, 29, 23, 0.05), transparent 60%),
 		var(--vb-paper);
 	color: var(--vb-ink);
@@ -35,6 +38,55 @@
 	color: inherit;
 }
 
+.vb-nav-actions {
+	display: flex;
+	align-items: center;
+	gap: 1rem;
+}
+
+.vb-share {
+	font: inherit;
+	font-size: 0.8rem;
+	font-weight: 600;
+	padding: 0.4rem 0.85rem;
+	border-radius: 999px;
+	border: 1.5px solid var(--vb-rule);
+	background: transparent;
+	color: var(--vb-ink);
+	cursor: pointer;
+	transition:
+		border-color 160ms ease,
+		background-color 160ms ease;
+}
+
+.vb-share:hover {
+	border-color: var(--vb-ink);
+}
+
+.vb-share:focus-visible {
+	outline: 2px solid var(--vb-ink);
+	outline-offset: 2px;
+}
+
+.vb-share-manual {
+	max-width: 860px;
+	margin: -1.5rem auto 2rem;
+	font-size: 0.85rem;
+	color: var(--vb-muted);
+}
+
+.vb-share-manual input {
+	font: inherit;
+	font-family: "IBM Plex Mono", ui-monospace, monospace;
+	width: min(28rem, 100%);
+	margin-top: 0.35rem;
+	padding: 0.4rem 0.6rem;
+	border: 1px solid var(--vb-rule);
+	border-radius: 4px;
+	background: transparent;
+	color: var(--vb-ink);
+}
+
 .vb-nav span {
 	font-family: "IBM Plex Mono", ui-monospace, monospace;
 	text-transform: uppercase;
@@ -44,6 +96,7 @@
 
 .vb {
 	--vb-accent: #c2552d;
+	--vb-display: "Fraunces", Georgia, serif;
 	--vb-ink: #231d17;
 	--vb-muted: #7a7064;
 	--vb-rule: rgba(35, 29, 23, 0.14);
@@ -79,6 +132,17 @@
 	gap: 0.6rem;
 }
 
+.vb-logo {
+	display: block;
+	max-height: 2.5rem;
+	max-width: 12rem;
+	width: auto;
+	align-self: flex-start;
+	object-fit: contain;
+	object-position: left center;
+	margin-bottom: 0.4rem;
+}
+
 .vb-client {
 	margin: 0;
 	font-family: "IBM Plex Mono", ui-monospace, monospace;
@@ -90,7 +154,7 @@
 
 .vb-title {
 	margin: 0;
-	font-family: "Fraunces", Georgia, serif;
+	font-family: var(--vb-display);
 	font-weight: 600;
 	font-size: clamp(2rem, 5.2vw, 3.3rem);
 	line-height: 1.04;
@@ -204,6 +268,17 @@
 	background: color-mix(in srgb, var(--vb-accent) 20%, transparent);
 }
 
+/* An option's own branding colour tints its bar; the campaign accent stays in
+   charge of selection and vote state so every option is treated alike. */
+.vb-option.has-color .vb-bar {
+	background: color-mix(in srgb, var(--vb-option) 14%, transparent);
+	box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--vb-option) 55%, transparent);
+}
+
+.vb-option.has-color.is-voted .vb-bar {
+	background: color-mix(in srgb, var(--vb-option) 24%, transparent);
+}
+
 .vb-option.is-selected {
 	box-shadow: inset 4px 0 0 var(--vb-accent);
 	background: color-mix(in srgb, var(--vb-accent) 7%, transparent);
@@ -250,13 +325,82 @@
 
 .vb-body {
 	display: flex;
+	align-items: flex-start;
+	gap: 0.9rem;
+	min-width: 0;
+}
+
+.vb-text {
+	display: flex;
 	flex-direction: column;
 	gap: 0.2rem;
 	min-width: 0;
 }
 
+.vb-avatar {
+	flex: none;
+	width: 3rem;
+	height: 3rem;
+	border-radius: 6px;
+	object-fit: cover;
+	background: var(--vb-rule);
+	box-shadow: 0 0 0 1px var(--vb-rule);
+}
+
+.vb-swatch {
+	display: inline-block;
+	width: 0.6rem;
+	height: 0.6rem;
+	margin-right: 0.5rem;
+	border-radius: 2px;
+	vertical-align: 0.12em;
+	background: var(--vb-option);
+}
+
+.vb-params {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.15rem 1.1rem;
+	margin-top: 0.15rem;
+	font-size: 0.82rem;
+}
+
+.vb-param-label {
+	font-family: "IBM Plex Mono", ui-monospace, monospace;
+	font-size: 0.66rem;
+	letter-spacing: 0.1em;
+	text-transform: uppercase;
+	color: var(--vb-muted);
+}
+
+.vb-param-value {
+	font-weight: 500;
+}
+
+.vb-policy {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.3rem;
+	margin-top: 0.3rem;
+}
+
+.vb-policy-tag {
+	font-size: 0.74rem;
+	line-height: 1.4;
+	padding: 0.05rem 0.5rem;
+	border-radius: 999px;
+	border: 1px solid var(--vb-rule);
+	color: var(--vb-muted);
+}
+
+.vb-policy-tag::before {
+	content: "#";
+	margin-right: 0.1em;
+	opacity: 0.6;
+}
+
 .vb-option-title {
-	font-family: "Fraunces", Georgia, serif;
+	font-family: var(--vb-display);
 	font-size: 1.28rem;
 	font-weight: 500;
 	line-height: 1.2;
@@ -401,6 +545,12 @@
 	color: var(--vb-muted);
 }
 
+.vb-method {
+	flex-basis: 100%;
+	margin: 0 0 0.25rem;
+	line-height: 1.5;
+}
+
 .vb-foot code {
 	font-family: "IBM Plex Mono", ui-monospace, monospace;
 	font-size: 0.78rem;
@@ -436,7 +586,7 @@
 }
 
 .vb-empty-title {
-	font-family: "Fraunces", Georgia, serif;
+	font-family: var(--vb-display);
 	font-size: 1.4rem;
 	color: var(--vb-ink);
 	margin: 0 0 0.4rem;
@@ -553,6 +703,11 @@
 		font-size: 1.1rem;
 	}
 
+	.vb-avatar {
+		width: 2.5rem;
+		height: 2.5rem;
+	}
+
 	.vb-submit {
 		width: 100%;
 	}
@@ -565,7 +720,7 @@
 		--vb-rule: rgba(239, 233, 225, 0.14);
 		--vb-paper: #16120e;
 		background:
-			radial-gradient(1200px 600px at 100% -10%, rgba(224, 122, 84, 0.1), transparent 60%),
+			radial-gradient(1200px 600px at 100% -10%, rgba(239, 233, 225, 0.05), transparent 60%),
 			var(--vb-paper);
 	}
 
@@ -581,6 +736,10 @@
 
 	.vb-option.is-voted .vb-bar {
 		background: color-mix(in srgb, var(--vb-accent) 32%, transparent);
+	}
+
+	.vb-option.has-color .vb-bar {
+		background: color-mix(in srgb, var(--vb-option) 24%, transparent);
 	}
 
 	.vb-submit {

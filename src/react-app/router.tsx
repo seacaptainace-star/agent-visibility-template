@@ -1,0 +1,156 @@
+// A small client-side router for the two pages of the app. It covers what the
+// app needs (path matching, canonical URLs, history navigation and links)
+// without a routing dependency.
+//
+//   /                  Surface explorer (App). Unknown paths fall back here.
+//   /vote/<id>         The poll for campaign <id>: the canonical, shareable URL.
+//   /vote              Redirects (in the browser) to /vote/<DEFAULT_CAMPAIGN_ID>.
+//   /vote?campaignId=<id>   Older link format, redirected to /vote/<id>.
+//
+// Deep links work on Netlify because `_redirects` serves index.html for every
+// path that isn't a file, and the router picks the page from the URL.
+import {
+	type AnchorHTMLAttributes,
+	type MouseEvent,
+	useEffect,
+	useMemo,
+	useSyncExternalStore,
+} from "react";
+
+/** The campaign seeded by the demo migration, opened by a bare /vote. */
+export const DEFAULT_CAMPAIGN_ID = 1;
+
+const MAX_ID = 2_147_483_647; // Postgres INTEGER, the type of campaigns.id
+
+export type Route =
+	| { name: "home" }
+	| { name: "poll"; campaignId: number }
+	| { name: "poll-invalid"; raw: string };
+
+export function pollPath(campaignId: number): string {
+	return `/vote/${campaignId}`;
+}
+
+function parseCampaignId(raw: string): number | null {
+	if (!/^\d+$/.test(raw)) return null;
+	const id = Number(raw);
+	return Number.isSafeInteger(id) && id > 0 && id <= MAX_ID ? id : null;
+}
+
+function decode(segment: string): string {
+	try {
+		return decodeURIComponent(segment);
+	} catch {
+		return segment;
+	}
+}
+
+export function matchRoute(pathname: string, search: string): Route {
+	const path = pathname.replace(/\/+$/, "") || "/";
+	if (path !== "/vote" && !path.startsWith("/vote/")) return { name: "home" };
+
+	const rest = path.slice("/vote".length + 1);
+	const raw = rest
+		? decode(rest)
+		: (new URLSearchParams(search).get("campaignId") ?? "");
+	if (raw === "") return { name: "poll", campaignId: DEFAULT_CAMPAIGN_ID };
+	const campaignId = parseCampaignId(raw);
+	return campaignId === null
+		? { name: "poll-invalid", raw }
+		: { name: "poll", campaignId };
+}
+
+/** The URL a route should be shown and shared under, or null to leave it. */
+function canonicalUrl(route: Route, location: Location): string | null {
+	if (route.name !== "poll") return null;
+	const params = new URLSearchParams(location.search);
+	params.delete("campaignId");
+	const query = params.toString();
+	return `${pollPath(route.campaignId)}${query ? `?${query}` : ""}${location.hash}`;
+}
+
+// History integration -----------------------------------------------------
+
+const NAVIGATE_EVENT = "app:navigate";
+
+function subscribe(onChange: () => void): () => void {
+	window.addEventListener("popstate", onChange);
+	window.addEventListener(NAVIGATE_EVENT, onChange);
+	return () => {
+		window.removeEventListener("popstate", onChange);
+		window.removeEventListener(NAVIGATE_EVENT, onChange);
+	};
+}
+
+function snapshot(): string {
+	return `${window.location.pathname}${window.location.search}`;
+}
+
+export function navigate(to: string, { replace = false } = {}): void {
+	const url = new URL(to, window.location.href);
+	if (url.origin !== window.location.origin) {
+		window.location.assign(url.href);
+		return;
+	}
+	const next = `${url.pathname}${url.search}${url.hash}`;
+	const current = `${snapshot()}${window.location.hash}`;
+	if (next !== current) {
+		window.history[replace ? "replaceState" : "pushState"](null, "", next);
+	}
+	window.dispatchEvent(new Event(NAVIGATE_EVENT));
+	if (!replace && !url.hash) window.scrollTo(0, 0);
+}
+
+/** The route for the current URL; re-renders on navigation and back/forward. */
+export function useRoute(): Route {
+	const key = useSyncExternalStore(subscribe, snapshot);
+	const route = useMemo(() => {
+		const url = new URL(key, window.location.origin);
+		return matchRoute(url.pathname, url.search);
+	}, [key]);
+
+	// Show the canonical URL in the address bar (e.g. /vote -> /vote/1), so
+	// what the visitor copies or shares always names one specific campaign.
+	useEffect(() => {
+		const canonical = canonicalUrl(route, window.location);
+		if (
+			canonical &&
+			canonical !== `${snapshot()}${window.location.hash}`
+		) {
+			navigate(canonical, { replace: true });
+		}
+	}, [route]);
+
+	return route;
+}
+
+/**
+ * An `<a>` that navigates in the browser for same-site links. Modified clicks
+ * (new tab, download, …) and `target` links keep their normal behaviour.
+ */
+export function Link({
+	href,
+	onClick,
+	...props
+}: AnchorHTMLAttributes<HTMLAnchorElement> & { href: string }) {
+	function handleClick(event: MouseEvent<HTMLAnchorElement>) {
+		onClick?.(event);
+		if (
+			event.defaultPrevented ||
+			event.button !== 0 ||
+			event.metaKey ||
+			event.ctrlKey ||
+			event.shiftKey ||
+			event.altKey ||
+			(props.target && props.target !== "_self") ||
+			props.download !== undefined
+		) {
+			return;
+		}
+		const url = new URL(href, window.location.href);
+		if (url.origin !== window.location.origin) return;
+		event.preventDefault();
+		navigate(url.href);
+	}
+	return <a href={href} onClick={handleClick} {...props} />;
+}

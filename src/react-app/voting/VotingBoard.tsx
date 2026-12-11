@@ -7,12 +7,14 @@ import {
 	useState,
 } from "react";
 import {
+	type Campaign,
 	type Tallies,
 	type VotePayload,
 	VotesApiError,
 	castVote,
 	fetchTallies,
 } from "./api";
+import { readCampaignBranding, readOptionDetails } from "./metadata";
 import { useVoterId } from "./useVoterId";
 import "./voting.css";
 
@@ -26,14 +28,18 @@ export interface VotingBoardProps {
 	userId?: string;
 	/** How often tallies are refreshed while the tab is visible. */
 	pollIntervalMs?: number;
+	/**
+	 * Called with the campaign once it has loaded (and again if its name or
+	 * branding changes), or with null while it is loading or can't be shown.
+	 */
+	onCampaignChange?: (campaign: Campaign | null) => void;
 }
 
 type Feedback = { tone: "success" | "info" | "error"; text: string };
 
-const HEX_COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
-
-function text(value: unknown): string | null {
-	return typeof value === "string" && value.trim() ? value.trim() : null;
+/** Hides a branding image that fails to load instead of showing a broken icon. */
+function hideBrokenImage(event: { currentTarget: HTMLImageElement }) {
+	event.currentTarget.hidden = true;
 }
 
 function formatShare(share: number): string {
@@ -73,8 +79,9 @@ export default function VotingBoard({
 	campaignId,
 	userId: explicitUserId,
 	pollIntervalMs = 5000,
+	onCampaignChange,
 }: VotingBoardProps) {
-	const userId = useVoterId(explicitUserId);
+	const userId = useVoterId(campaignId, explicitUserId);
 	const [tallies, setTallies] = useState<Tallies | null>(null);
 	const [loadError, setLoadError] = useState<Error | null>(null);
 	const [selectedId, setSelectedId] = useState<number | null>(null);
@@ -202,6 +209,16 @@ export default function VotingBoard({
 
 	const current = tallies?.campaign.id === campaignId ? tallies : null;
 
+	// Report the campaign to the host page, but only when it actually changes:
+	// polls return a fresh object every few seconds.
+	const onCampaignChangeRef = useRef(onCampaignChange);
+	onCampaignChangeRef.current = onCampaignChange;
+	const shownCampaign = current?.campaign ?? null;
+	const campaignKey = shownCampaign ? JSON.stringify(shownCampaign) : "";
+	useEffect(() => {
+		onCampaignChangeRef.current?.(shownCampaign);
+	}, [campaignKey]);
+
 	if (!current) {
 		if (!loadError) return <BoardSkeleton />;
 		return (
@@ -218,26 +235,42 @@ export default function VotingBoard({
 
 	const { campaign, options, totalVotes } = current;
 	const voted = new Set(current.votedOptionIds);
-	const client = text(campaign.metadata.client);
-	const tagline = text(campaign.metadata.tagline);
-	const accent = text(campaign.metadata.accentColor);
-	const style = (
-		accent && HEX_COLOR.test(accent) ? { "--vb-accent": accent } : undefined
-	) as CSSProperties | undefined;
+	// Gray-label branding. Everything is applied as CSS custom properties on
+	// this section only, so one campaign's branding never leaks into another
+	// board on the same page.
+	const brand = readCampaignBranding(campaign.metadata);
+	const style: Record<string, string> = {};
+	if (brand.accentColor) style["--vb-accent"] = brand.accentColor;
+	if (brand.fontFamily) {
+		style["--vb-display"] = `${brand.fontFamily}, Georgia, serif`;
+	}
 	const leadingVotes = Math.max(0, ...options.map((option) => option.votes));
 	const selected = options.find((option) => option.id === selectedId) ?? null;
 	const allVoted = options.length > 0 && options.every((o) => voted.has(o.id));
 	const headingId = `vb-title-${campaign.id}`;
 
 	return (
-		<section className="vb" style={style} aria-labelledby={headingId}>
+		<section
+			className="vb"
+			style={style as CSSProperties}
+			aria-labelledby={headingId}
+		>
 			<header className="vb-head">
 				<div className="vb-heading">
-					{client && <p className="vb-client">{client}</p>}
+					{brand.logoUrl && (
+						<img
+							className="vb-logo"
+							src={brand.logoUrl}
+							alt={brand.client ? `${brand.client} logo` : ""}
+							referrerPolicy="no-referrer"
+							onError={hideBrokenImage}
+						/>
+					)}
+					{brand.client && <p className="vb-client">{brand.client}</p>}
 					<h2 className="vb-title" id={headingId}>
 						{campaign.name}
 					</h2>
-					{tagline && <p className="vb-tagline">{tagline}</p>}
+					{brand.tagline && <p className="vb-tagline">{brand.tagline}</p>}
 				</div>
 				<div className="vb-total">
 					<span className="vb-total-num" key={totalVotes}>
@@ -274,11 +307,16 @@ export default function VotingBoard({
 								const isSelected = option.id === selectedId;
 								const isLeading =
 									leadingVotes > 0 && option.votes === leadingVotes;
-								const description = text(option.metadata.description);
+								const info = readOptionDetails(option.metadata);
+								const itemStyle: Record<string, string | number> = {
+									"--vb-i": index,
+								};
+								if (info.color) itemStyle["--vb-option"] = info.color;
 								const classes = [
 									"vb-option",
 									isVoted && "is-voted",
 									isSelected && "is-selected",
+									info.color && "has-color",
 									isLeading && "is-leading",
 									justVotedId === option.id && "is-fresh",
 								]
@@ -288,7 +326,7 @@ export default function VotingBoard({
 									<li
 										key={option.id}
 										className="vb-item"
-										style={{ "--vb-i": index } as CSSProperties}
+										style={itemStyle as CSSProperties}
 									>
 										<label className={classes}>
 											<input
@@ -325,20 +363,61 @@ export default function VotingBoard({
 												)}
 											</span>
 											<span className="vb-body">
-												<span className="vb-option-title">{option.title}</span>
-												{description && (
-													<span className="vb-desc">{description}</span>
+												{info.imageUrl && (
+													<img
+														className="vb-avatar"
+														src={info.imageUrl}
+														alt={info.imageAlt ?? ""}
+														loading="lazy"
+														referrerPolicy="no-referrer"
+														onError={hideBrokenImage}
+													/>
 												)}
-												{(isVoted || isLeading) && (
-													<span className="vb-tags">
-														{isVoted && (
-															<span className="vb-tag vb-tag-voted">Your vote</span>
+												<span className="vb-text">
+													<span className="vb-option-title">
+														{info.color && (
+															<span className="vb-swatch" aria-hidden="true" />
 														)}
-														{isLeading && (
-															<span className="vb-tag vb-tag-leading">Leading</span>
-														)}
+														{option.title}
 													</span>
-												)}
+													{info.description && (
+														<span className="vb-desc">{info.description}</span>
+													)}
+													{info.candidate.length > 0 && (
+														<span className="vb-params">
+															{info.candidate.map((param) => (
+																<span className="vb-param" key={param.key}>
+																	<span className="vb-param-label">
+																		{param.label}
+																	</span>{" "}
+																	<span className="vb-param-value">
+																		{param.value}
+																	</span>
+																</span>
+															))}
+														</span>
+													)}
+													{info.policyTags.length > 0 && (
+														<span className="vb-policy">
+															<span className="vb-sr-only">Tags: </span>
+															{info.policyTags.map((tag) => (
+																<span className="vb-policy-tag" key={tag}>
+																	{tag}
+																</span>
+															))}
+														</span>
+													)}
+													{(isVoted || isLeading) && (
+														<span className="vb-tags">
+															{isVoted && (
+																<span className="vb-tag vb-tag-voted">Your vote</span>
+															)}
+															{isLeading && (
+																<span className="vb-tag vb-tag-leading">Leading</span>
+															)}
+														</span>
+													)}
+												</span>
 											</span>
 											<span className="vb-count">
 												<strong className="vb-pct" key={option.votes}>
@@ -380,14 +459,18 @@ export default function VotingBoard({
 			)}
 
 			<footer className="vb-foot">
+				<p className="vb-method">
+					Results are the raw, unweighted count of votes cast. Each voter can
+					vote once per option.
+					{brand.disclosure && <> {brand.disclosure}</>}
+				</p>
 				<span className={`vb-live${loadError ? " is-paused" : ""}`}>
 					<span className="vb-dot" aria-hidden="true" />
 					{loadError ? "Reconnecting" : "Live"} · updated{" "}
 					{new Date(current.generatedAt).toLocaleTimeString()}
 				</span>
 				<span>
-					Voting as <code title={userId}>{userId.slice(0, 8)}</code> · one vote
-					per option
+					Voting as <code title={userId}>{userId.slice(0, 8)}</code>
 				</span>
 			</footer>
 		</section>
