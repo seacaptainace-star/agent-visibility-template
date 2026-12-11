@@ -1,0 +1,9 @@
+# Netlify build configuration.
+#
+# Vite (via the Cloudflare plugin) emits the browser app to dist/client, so that
+# is the directory Netlify must publish. After the build, the SPA fallback
+# `_redirects` file is copied into the publish directory so every route serves
+# index.html and client-side routing works instead of returning a 404.
+[build]
+  command = "npm run build && cp _redirects dist/client/_redirects"
+  publish = "dist/client"
