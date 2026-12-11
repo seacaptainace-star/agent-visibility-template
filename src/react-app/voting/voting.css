@@ -1,0 +1,607 @@
+/* Voting board: an editorial "results sheet" look. Display type in Fraunces,
+   figures in IBM Plex Mono, tally bars drawn behind each option. The accent
+   colour comes from the campaign's branding metadata (accentColor). */
+
+.vb-page {
+	--vb-ink: #231d17;
+	--vb-muted: #7a7064;
+	--vb-rule: rgba(35, 29, 23, 0.14);
+	--vb-paper: #fbf9f4;
+	min-height: 100vh;
+	padding: 1.5rem 1.25rem 5rem;
+	background:
+		radial-gradient(1200px 600px at 100% -10%, rgba(194, 85, 45, 0.08), transparent 60%),
+		radial-gradient(900px 500px at -10% 110%, rgba(35, 29, 23, 0.05), transparent 60%),
+		var(--vb-paper);
+	color: var(--vb-ink);
+}
+
+.vb-page main,
+.vb-nav {
+	max-width: 860px;
+	margin: 0 auto;
+}
+
+.vb-nav {
+	display: flex;
+	justify-content: space-between;
+	align-items: center;
+	font-size: 0.85rem;
+	color: var(--vb-muted);
+	padding-bottom: 2.5rem;
+}
+
+.vb-nav a {
+	color: inherit;
+}
+
+.vb-nav span {
+	font-family: "IBM Plex Mono", ui-monospace, monospace;
+	text-transform: uppercase;
+	letter-spacing: 0.12em;
+	font-size: 0.72rem;
+}
+
+.vb {
+	--vb-accent: #c2552d;
+	--vb-ink: #231d17;
+	--vb-muted: #7a7064;
+	--vb-rule: rgba(35, 29, 23, 0.14);
+	color: var(--vb-ink);
+}
+
+.vb-sr-only {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	padding: 0;
+	margin: -1px;
+	overflow: hidden;
+	clip: rect(0, 0, 0, 0);
+	white-space: nowrap;
+	border: 0;
+}
+
+/* Header ---------------------------------------------------------------- */
+
+.vb-head {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto;
+	gap: 2rem;
+	align-items: end;
+	padding-bottom: 1.75rem;
+	border-bottom: 2px solid var(--vb-ink);
+}
+
+.vb-heading {
+	display: flex;
+	flex-direction: column;
+	gap: 0.6rem;
+}
+
+.vb-client {
+	margin: 0;
+	font-family: "IBM Plex Mono", ui-monospace, monospace;
+	font-size: 0.75rem;
+	letter-spacing: 0.14em;
+	text-transform: uppercase;
+	color: var(--vb-accent);
+}
+
+.vb-title {
+	margin: 0;
+	font-family: "Fraunces", Georgia, serif;
+	font-weight: 600;
+	font-size: clamp(2rem, 5.2vw, 3.3rem);
+	line-height: 1.04;
+	letter-spacing: -0.025em;
+	font-variation-settings: "SOFT" 50, "opsz" 144;
+	max-width: 18ch;
+}
+
+.vb-tagline {
+	margin: 0.25rem 0 0;
+	max-width: 52ch;
+	color: var(--vb-muted);
+	font-size: 1.02rem;
+}
+
+.vb-total {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-end;
+	text-align: right;
+}
+
+.vb-total-num {
+	font-family: "IBM Plex Mono", ui-monospace, monospace;
+	font-size: clamp(2.4rem, 6vw, 3.6rem);
+	font-weight: 500;
+	line-height: 1;
+	letter-spacing: -0.04em;
+	animation: vb-pop 420ms ease-out;
+}
+
+.vb-total-label {
+	font-size: 0.78rem;
+	text-transform: uppercase;
+	letter-spacing: 0.12em;
+	color: var(--vb-muted);
+	margin-top: 0.4rem;
+}
+
+/* Options --------------------------------------------------------------- */
+
+.vb-form {
+	margin: 0;
+}
+
+.vb-fieldset {
+	border: 0;
+	margin: 0;
+	padding: 0;
+	min-width: 0;
+}
+
+.vb-options {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+}
+
+.vb-item {
+	border-bottom: 1px solid var(--vb-rule);
+	animation: vb-rise 520ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+	animation-delay: calc(var(--vb-i, 0) * 70ms);
+}
+
+.vb-option {
+	position: relative;
+	display: grid;
+	grid-template-columns: 2.4rem minmax(0, 1fr) auto;
+	gap: 1.1rem;
+	align-items: center;
+	padding: 1.2rem 1rem 1.2rem 0.75rem;
+	cursor: pointer;
+	overflow: hidden;
+	isolation: isolate;
+	transition: background-color 160ms ease;
+}
+
+.vb-option:hover:not(.is-voted) {
+	background: color-mix(in srgb, var(--vb-accent) 5%, transparent);
+}
+
+.vb-option.is-voted {
+	cursor: default;
+}
+
+.vb-fieldset:disabled .vb-option {
+	cursor: progress;
+}
+
+.vb-radio {
+	position: absolute;
+	opacity: 0;
+	pointer-events: none;
+}
+
+.vb-option:has(.vb-radio:focus-visible) {
+	outline: 2px solid var(--vb-accent);
+	outline-offset: -2px;
+}
+
+.vb-bar {
+	position: absolute;
+	inset: 0;
+	z-index: -1;
+	transform-origin: left center;
+	background: color-mix(in srgb, var(--vb-accent) 11%, transparent);
+	transition: transform 800ms cubic-bezier(0.22, 0.8, 0.2, 1);
+}
+
+.vb-option.is-voted .vb-bar {
+	background: color-mix(in srgb, var(--vb-accent) 20%, transparent);
+}
+
+.vb-option.is-selected {
+	box-shadow: inset 4px 0 0 var(--vb-accent);
+	background: color-mix(in srgb, var(--vb-accent) 7%, transparent);
+}
+
+.vb-mark {
+	display: grid;
+	place-items: center;
+	width: 2.2rem;
+	height: 2.2rem;
+	border-radius: 50%;
+	border: 1.5px solid var(--vb-rule);
+	font-family: "IBM Plex Mono", ui-monospace, monospace;
+	font-size: 0.75rem;
+	color: var(--vb-muted);
+	transition:
+		background-color 200ms ease,
+		border-color 200ms ease,
+		color 200ms ease,
+		transform 200ms ease;
+}
+
+.vb-option:hover:not(.is-voted) .vb-mark {
+	border-color: var(--vb-accent);
+	color: var(--vb-accent);
+}
+
+.vb-option.is-selected .vb-mark {
+	border-color: var(--vb-accent);
+	background: var(--vb-accent);
+	color: #fff;
+	transform: scale(1.06);
+}
+
+.vb-option.is-voted .vb-mark {
+	border-color: var(--vb-accent);
+	background: var(--vb-accent);
+	color: #fff;
+}
+
+.vb-option.is-fresh .vb-mark {
+	animation: vb-stamp 520ms cubic-bezier(0.3, 1.6, 0.5, 1);
+}
+
+.vb-body {
+	display: flex;
+	flex-direction: column;
+	gap: 0.2rem;
+	min-width: 0;
+}
+
+.vb-option-title {
+	font-family: "Fraunces", Georgia, serif;
+	font-size: 1.28rem;
+	font-weight: 500;
+	line-height: 1.2;
+	letter-spacing: -0.01em;
+}
+
+.vb-desc {
+	font-size: 0.9rem;
+	color: var(--vb-muted);
+}
+
+.vb-tags {
+	display: flex;
+	gap: 0.4rem;
+	margin-top: 0.35rem;
+}
+
+.vb-tag {
+	font-family: "IBM Plex Mono", ui-monospace, monospace;
+	font-size: 0.66rem;
+	letter-spacing: 0.1em;
+	text-transform: uppercase;
+	padding: 0.15rem 0.5rem;
+	border-radius: 3px;
+}
+
+.vb-tag-voted {
+	background: var(--vb-accent);
+	color: #fff;
+}
+
+.vb-tag-leading {
+	border: 1px solid var(--vb-ink);
+}
+
+.vb-count {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-end;
+	font-family: "IBM Plex Mono", ui-monospace, monospace;
+	white-space: nowrap;
+}
+
+.vb-pct {
+	font-size: 1.35rem;
+	font-weight: 500;
+	letter-spacing: -0.03em;
+	animation: vb-pop 420ms ease-out;
+}
+
+.vb-votes {
+	font-size: 0.75rem;
+	color: var(--vb-muted);
+}
+
+/* Actions --------------------------------------------------------------- */
+
+.vb-actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 1rem 1.5rem;
+	margin-top: 1.75rem;
+}
+
+.vb-submit {
+	font: inherit;
+	font-weight: 600;
+	font-size: 0.98rem;
+	padding: 0.85rem 1.4rem;
+	border-radius: 4px;
+	border: 2px solid var(--vb-ink);
+	background: var(--vb-ink);
+	color: var(--vb-paper, #fbf9f4);
+	cursor: pointer;
+	max-width: 100%;
+	transition:
+		transform 140ms ease,
+		background-color 160ms ease,
+		border-color 160ms ease;
+}
+
+.vb-submit:hover:not(:disabled) {
+	background: var(--vb-accent);
+	border-color: var(--vb-accent);
+	transform: translateY(-1px);
+}
+
+.vb-submit:active:not(:disabled) {
+	transform: translateY(1px);
+}
+
+.vb-submit:focus-visible {
+	outline: 2px solid var(--vb-accent);
+	outline-offset: 3px;
+}
+
+.vb-submit:disabled {
+	cursor: not-allowed;
+	background: transparent;
+	color: var(--vb-muted);
+	border-color: var(--vb-rule);
+}
+
+.vb-feedback {
+	margin: 0;
+	font-size: 0.92rem;
+	min-height: 1.4em;
+}
+
+.vb-feedback.is-success {
+	color: #2f6b45;
+}
+
+.vb-feedback.is-info {
+	color: var(--vb-muted);
+}
+
+.vb-feedback.is-error {
+	color: #a1283a;
+}
+
+.vb-banner {
+	margin: 1rem 0 0;
+	padding: 0.6rem 0.9rem;
+	font-size: 0.88rem;
+	border-left: 3px solid #b7791f;
+	background: rgba(183, 121, 31, 0.1);
+}
+
+/* Footer ---------------------------------------------------------------- */
+
+.vb-foot {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: space-between;
+	gap: 0.5rem 1.5rem;
+	margin-top: 2.5rem;
+	padding-top: 1rem;
+	border-top: 1px solid var(--vb-rule);
+	font-size: 0.8rem;
+	color: var(--vb-muted);
+}
+
+.vb-foot code {
+	font-family: "IBM Plex Mono", ui-monospace, monospace;
+	font-size: 0.78rem;
+}
+
+.vb-live {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.5rem;
+	font-family: "IBM Plex Mono", ui-monospace, monospace;
+	text-transform: uppercase;
+	letter-spacing: 0.08em;
+	font-size: 0.7rem;
+}
+
+.vb-dot {
+	width: 0.5rem;
+	height: 0.5rem;
+	border-radius: 50%;
+	background: #3f8f5a;
+	animation: vb-pulse 2s ease-in-out infinite;
+}
+
+.vb-live.is-paused .vb-dot {
+	background: #b7791f;
+}
+
+/* Empty, error and loading states --------------------------------------- */
+
+.vb-empty {
+	padding: 2.5rem 0;
+	color: var(--vb-muted);
+}
+
+.vb-empty-title {
+	font-family: "Fraunces", Georgia, serif;
+	font-size: 1.4rem;
+	color: var(--vb-ink);
+	margin: 0 0 0.4rem;
+}
+
+.vb-error {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 0.75rem;
+	padding: 2rem 0;
+	border-top: 2px solid var(--vb-ink);
+}
+
+.vb-shimmer {
+	display: block;
+	border-radius: 4px;
+	background: linear-gradient(
+		90deg,
+		rgba(35, 29, 23, 0.06) 0%,
+		rgba(35, 29, 23, 0.12) 50%,
+		rgba(35, 29, 23, 0.06) 100%
+	);
+	background-size: 200% 100%;
+	animation: vb-shimmer 1.4s linear infinite;
+}
+
+.vb-shimmer-row {
+	height: 3rem;
+	margin: 1rem 0;
+}
+
+/* Motion ---------------------------------------------------------------- */
+
+@keyframes vb-rise {
+	from {
+		opacity: 0;
+		transform: translateY(10px);
+	}
+	to {
+		opacity: 1;
+		transform: none;
+	}
+}
+
+@keyframes vb-pop {
+	0% {
+		opacity: 0.4;
+		transform: translateY(4px);
+	}
+	100% {
+		opacity: 1;
+		transform: none;
+	}
+}
+
+@keyframes vb-stamp {
+	0% {
+		transform: scale(0.6) rotate(-12deg);
+	}
+	100% {
+		transform: scale(1) rotate(0);
+	}
+}
+
+@keyframes vb-pulse {
+	0%,
+	100% {
+		opacity: 1;
+	}
+	50% {
+		opacity: 0.35;
+	}
+}
+
+@keyframes vb-shimmer {
+	from {
+		background-position: 200% 0;
+	}
+	to {
+		background-position: -200% 0;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.vb *,
+	.vb {
+		animation: none !important;
+		transition: none !important;
+	}
+}
+
+/* Layout ---------------------------------------------------------------- */
+
+@media (max-width: 640px) {
+	.vb-head {
+		grid-template-columns: 1fr;
+		gap: 1.25rem;
+	}
+
+	.vb-total {
+		flex-direction: row;
+		align-items: baseline;
+		gap: 0.6rem;
+	}
+
+	.vb-option {
+		grid-template-columns: 2rem minmax(0, 1fr) auto;
+		gap: 0.8rem;
+		padding-right: 0.5rem;
+	}
+
+	.vb-option-title {
+		font-size: 1.1rem;
+	}
+
+	.vb-submit {
+		width: 100%;
+	}
+}
+
+@media (prefers-color-scheme: dark) {
+	.vb-page {
+		--vb-ink: #efe9e1;
+		--vb-muted: #a59a8c;
+		--vb-rule: rgba(239, 233, 225, 0.14);
+		--vb-paper: #16120e;
+		background:
+			radial-gradient(1200px 600px at 100% -10%, rgba(224, 122, 84, 0.1), transparent 60%),
+			var(--vb-paper);
+	}
+
+	.vb {
+		--vb-ink: #efe9e1;
+		--vb-muted: #a59a8c;
+		--vb-rule: rgba(239, 233, 225, 0.14);
+	}
+
+	.vb-bar {
+		background: color-mix(in srgb, var(--vb-accent) 20%, transparent);
+	}
+
+	.vb-option.is-voted .vb-bar {
+		background: color-mix(in srgb, var(--vb-accent) 32%, transparent);
+	}
+
+	.vb-submit {
+		color: #16120e;
+	}
+
+	.vb-feedback.is-success {
+		color: #7cc495;
+	}
+
+	.vb-feedback.is-error {
+		color: #f19aa6;
+	}
+
+	.vb-shimmer {
+		background: linear-gradient(
+			90deg,
+			rgba(239, 233, 225, 0.05) 0%,
+			rgba(239, 233, 225, 0.1) 50%,
+			rgba(239, 233, 225, 0.05) 100%
+		);
+		background-size: 200% 100%;
+	}
+}

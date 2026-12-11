@@ -173,6 +173,34 @@ Responses:
 - `404`: the campaign doesn't exist (`GET`), or the option isn't part of that campaign (`POST`).
 - `409`: that user already voted for that option.
 
+### Voting page
+
+`/vote` shows a live poll for campaign 1, and `/vote/<id>` for any other
+campaign. The page is a thin wrapper around a reusable component:
+
+```tsx
+import VotingBoard from "./voting/VotingBoard";
+
+<VotingBoard campaignId={42} />;
+// Optional: userId="..." when your app knows who the user is,
+// pollIntervalMs={5000} to change how often tallies refresh.
+```
+
+The component loads the campaign from `GET /api/votes` and re-polls it every
+five seconds while the tab is visible, so tallies stay live. Without a
+`userId` prop, each browser gets an anonymous id kept in `localStorage`, and the
+options that id has already voted for are highlighted and locked. Submitting
+sends `{ campaignId, userId, optionId }` to `POST /api/votes`. A `(userId,
+optionId)` pair that is already stored is never sent again, double-clicks send
+a single request, and a `409` from the API (for example a vote cast in another
+tab) just marks the option as voted. The campaign's `metadata` can set
+`client`, `tagline` and `accentColor` (hex), and option `metadata` can set a
+`description`.
+
+A migration seeds a demo campaign (id 1, "Larkspur Outdoor Co.") with four
+options so the page works on a fresh database. Delete that campaign when you
+no longer need it; its options and votes are removed with it.
+
 ## Caching
 
 Enrichment is the expensive step (one Workers AI call per page), so results are
