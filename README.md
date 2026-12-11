@@ -265,8 +265,10 @@ visitor's own picks), never counts, percentages or which option is ahead.
 Routing happens in the browser (`src/react-app/router.tsx`), so moving between
 the home page and a poll doesn't reload the page, and back/forward work. Deep
 links work on Netlify because `_redirects` serves `index.html` for any path
-that isn't a file. The page title is set to the campaign's name and client, and
-a "Share poll" button opens the device's share sheet or copies the link.
+that isn't a file. The page title is set to the campaign's name and client. The poll page has no
+share button on purpose: participants reach a ballot only through a direct
+link, and distributing those links stays with the paying client or
+administrators.
 
 The page is a thin wrapper around a reusable component:
 
