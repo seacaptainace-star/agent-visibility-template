@@ -8,11 +8,11 @@ import {
 } from "react";
 import {
 	type Campaign,
-	type Tallies,
+	type Poll,
 	type VotePayload,
 	VotesApiError,
 	castVote,
-	fetchTallies,
+	fetchPoll,
 } from "./api";
 import { readCampaignBranding, readOptionDetails } from "./metadata";
 import { useVoterId } from "./useVoterId";
@@ -26,7 +26,10 @@ export interface VotingBoardProps {
 	 * otherwise an anonymous id remembered in this browser is used.
 	 */
 	userId?: string;
-	/** How often tallies are refreshed while the tab is visible. */
+	/**
+	 * How often the options and the voter's own votes (e.g. cast in another
+	 * tab) are refreshed while the tab is visible.
+	 */
 	pollIntervalMs?: number;
 	/**
 	 * Called with the campaign once it has loaded (and again if its name or
@@ -42,47 +45,34 @@ function hideBrokenImage(event: { currentTarget: HTMLImageElement }) {
 	event.currentTarget.hidden = true;
 }
 
-function formatShare(share: number): string {
-	const pct = share * 100;
-	return `${pct === 0 || pct === 100 ? pct.toFixed(0) : pct.toFixed(1)}%`;
-}
-
-function plural(count: number, word: string): string {
-	return `${count.toLocaleString()} ${word}${count === 1 ? "" : "s"}`;
-}
-
-/** Applies a stored vote to the local tallies without waiting for a refetch. */
+/** Marks an option as voted locally without waiting for a refetch. */
 function applyVote(
-	current: Tallies | null,
+	current: Poll | null,
 	campaignId: number,
 	optionId: number,
-	optionVotes?: number,
-): Tallies | null {
+): Poll | null {
 	if (!current || current.campaign.id !== campaignId) return current;
 	if (current.votedOptionIds.includes(optionId)) return current;
-	let delta = 0;
-	const options = current.options.map((option) => {
-		if (option.id !== optionId || optionVotes === undefined) return option;
-		const votes = Math.max(optionVotes, option.votes + 1);
-		delta = votes - option.votes;
-		return { ...option, votes };
-	});
 	return {
 		...current,
-		options,
-		totalVotes: current.totalVotes + delta,
 		votedOptionIds: [...current.votedOptionIds, optionId],
 	};
 }
 
+/**
+ * The public voting board: a campaign's options and a vote button. It never
+ * shows counts, percentages or a leader (the public API doesn't return them),
+ * so votes already cast can't sway the ones still to come. Results live on
+ * the client dashboard at /dashboard, behind a login.
+ */
 export default function VotingBoard({
 	campaignId,
 	userId: explicitUserId,
-	pollIntervalMs = 5000,
+	pollIntervalMs = 30_000,
 	onCampaignChange,
 }: VotingBoardProps) {
 	const userId = useVoterId(campaignId, explicitUserId);
-	const [tallies, setTallies] = useState<Tallies | null>(null);
+	const [poll, setPoll] = useState<Poll | null>(null);
 	const [loadError, setLoadError] = useState<Error | null>(null);
 	const [selectedId, setSelectedId] = useState<number | null>(null);
 	const [submitting, setSubmitting] = useState(false);
@@ -108,23 +98,23 @@ export default function VotingBoard({
 		const controller = new AbortController();
 		inFlight.current = controller;
 		try {
-			const next = await fetchTallies(campaignId, userId, controller.signal);
+			const next = await fetchPoll(campaignId, userId, controller.signal);
 			if (seq !== requestSeq.current) return;
-			setTallies(next);
+			setPoll(next);
 			setLoadError(null);
 		} catch (error) {
 			if (controller.signal.aborted || seq !== requestSeq.current) return;
 			if (error instanceof VotesApiError && error.status === 404) {
-				setTallies(null);
+				setPoll(null);
 			}
 			setLoadError(
-				error instanceof Error ? error : new Error("Could not load the tallies."),
+				error instanceof Error ? error : new Error("Could not load the poll."),
 			);
 		}
 	}, [campaignId, userId, discardPendingFetches]);
 
 	useEffect(() => {
-		setTallies(null);
+		setPoll(null);
 		setLoadError(null);
 		setSelectedId(null);
 		setFeedback(null);
@@ -147,15 +137,15 @@ export default function VotingBoard({
 
 	async function handleSubmit(event: FormEvent<HTMLFormElement>) {
 		event.preventDefault();
-		if (!tallies || selectedId === null || submittingRef.current) return;
+		if (!poll || selectedId === null || submittingRef.current) return;
 
 		const optionId = selectedId;
 		const title =
-			tallies.options.find((option) => option.id === optionId)?.title ??
+			poll.options.find((option) => option.id === optionId)?.title ??
 			"that option";
 		// (userId, optionId) is the votes table's primary key: one vote per
 		// user per option. Don't send a pair that is already stored.
-		if (tallies.votedOptionIds.includes(optionId)) {
+		if (poll.votedOptionIds.includes(optionId)) {
 			setSelectedId(null);
 			setFeedback({ tone: "info", text: `You already voted for “${title}”.` });
 			return;
@@ -166,11 +156,9 @@ export default function VotingBoard({
 		setSubmitting(true);
 		setFeedback(null);
 		try {
-			const result = await castVote(payload);
+			await castVote(payload);
 			discardPendingFetches();
-			setTallies((current) =>
-				applyVote(current, campaignId, optionId, result.optionVotes),
-			);
+			setPoll((current) => applyVote(current, campaignId, optionId));
 			setSelectedId(null);
 			setJustVotedId(optionId);
 			setFeedback({ tone: "success", text: `Vote recorded for “${title}”.` });
@@ -179,7 +167,7 @@ export default function VotingBoard({
 				// The database already holds this (userId, optionId) pair, e.g.
 				// from another tab. It was counted once; mark it as voted.
 				discardPendingFetches();
-				setTallies((current) => applyVote(current, campaignId, optionId));
+				setPoll((current) => applyVote(current, campaignId, optionId));
 				setSelectedId(null);
 				setFeedback({
 					tone: "info",
@@ -207,7 +195,7 @@ export default function VotingBoard({
 		}
 	}
 
-	const current = tallies?.campaign.id === campaignId ? tallies : null;
+	const current = poll?.campaign.id === campaignId ? poll : null;
 
 	// Report the campaign to the host page, but only when it actually changes:
 	// polls return a fresh object every few seconds.
@@ -233,7 +221,7 @@ export default function VotingBoard({
 		);
 	}
 
-	const { campaign, options, totalVotes } = current;
+	const { campaign, options } = current;
 	const voted = new Set(current.votedOptionIds);
 	// Gray-label branding. Everything is applied as CSS custom properties on
 	// this section only, so one campaign's branding never leaks into another
@@ -244,7 +232,6 @@ export default function VotingBoard({
 	if (brand.fontFamily) {
 		style["--vb-display"] = `${brand.fontFamily}, Georgia, serif`;
 	}
-	const leadingVotes = Math.max(0, ...options.map((option) => option.votes));
 	const selected = options.find((option) => option.id === selectedId) ?? null;
 	const allVoted = options.length > 0 && options.every((o) => voted.has(o.id));
 	const headingId = `vb-title-${campaign.id}`;
@@ -272,19 +259,12 @@ export default function VotingBoard({
 					</h2>
 					{brand.tagline && <p className="vb-tagline">{brand.tagline}</p>}
 				</div>
-				<div className="vb-total">
-					<span className="vb-total-num" key={totalVotes}>
-						{totalVotes.toLocaleString()}
-					</span>
-					<span className="vb-total-label">
-						{totalVotes === 1 ? "vote cast" : "votes cast"}
-					</span>
-				</div>
 			</header>
 
 			{loadError && (
 				<p className="vb-banner" role="status">
-					Live updates paused: {loadError.message} Retrying automatically.
+					Couldn't refresh the poll: {loadError.message} Retrying
+					automatically.
 				</p>
 			)}
 
@@ -302,11 +282,8 @@ export default function VotingBoard({
 						<legend className="vb-sr-only">Choose an option to vote for</legend>
 						<ol className="vb-options">
 							{options.map((option, index) => {
-								const share = totalVotes > 0 ? option.votes / totalVotes : 0;
 								const isVoted = voted.has(option.id);
 								const isSelected = option.id === selectedId;
-								const isLeading =
-									leadingVotes > 0 && option.votes === leadingVotes;
 								const info = readOptionDetails(option.metadata);
 								const itemStyle: Record<string, string | number> = {
 									"--vb-i": index,
@@ -316,8 +293,6 @@ export default function VotingBoard({
 									"vb-option",
 									isVoted && "is-voted",
 									isSelected && "is-selected",
-									info.color && "has-color",
-									isLeading && "is-leading",
 									justVotedId === option.id && "is-fresh",
 								]
 									.filter(Boolean)
@@ -340,11 +315,6 @@ export default function VotingBoard({
 													setSelectedId(option.id);
 													setFeedback(null);
 												}}
-											/>
-											<span
-												className="vb-bar"
-												style={{ transform: `scaleX(${share})` }}
-												aria-hidden="true"
 											/>
 											<span className="vb-mark" aria-hidden="true">
 												{isVoted ? (
@@ -407,24 +377,11 @@ export default function VotingBoard({
 															))}
 														</span>
 													)}
-													{(isVoted || isLeading) && (
+													{isVoted && (
 														<span className="vb-tags">
-															{isVoted && (
-																<span className="vb-tag vb-tag-voted">Your vote</span>
-															)}
-															{isLeading && (
-																<span className="vb-tag vb-tag-leading">Leading</span>
-															)}
+															<span className="vb-tag vb-tag-voted">Your vote</span>
 														</span>
 													)}
-												</span>
-											</span>
-											<span className="vb-count">
-												<strong className="vb-pct" key={option.votes}>
-													{formatShare(share)}
-												</strong>
-												<span className="vb-votes">
-													{plural(option.votes, "vote")}
 												</span>
 											</span>
 										</label>
@@ -460,15 +417,11 @@ export default function VotingBoard({
 
 			<footer className="vb-foot">
 				<p className="vb-method">
-					Results are the raw, unweighted count of votes cast. Each voter can
-					vote once per option.
+					Results aren't shown on this page, so earlier votes can't influence
+					later ones. Each voter can vote once per option, and every vote counts
+					the same.
 					{brand.disclosure && <> {brand.disclosure}</>}
 				</p>
-				<span className={`vb-live${loadError ? " is-paused" : ""}`}>
-					<span className="vb-dot" aria-hidden="true" />
-					{loadError ? "Reconnecting" : "Live"} · updated{" "}
-					{new Date(current.generatedAt).toLocaleTimeString()}
-				</span>
 				<span>
 					Voting as <code title={userId}>{userId.slice(0, 8)}</code>
 				</span>

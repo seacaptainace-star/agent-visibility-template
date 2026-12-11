@@ -1,4 +1,6 @@
-// Client for the voting API served by netlify/functions/votes.mts.
+// Client for the public voting API served by netlify/functions/votes.mts.
+// The API never returns vote counts (they are only on the client dashboard),
+// so nothing here can show running results to voters.
 
 export interface Campaign {
 	id: number;
@@ -6,17 +8,15 @@ export interface Campaign {
 	metadata: Record<string, unknown>;
 }
 
-export interface TallyOption {
+export interface PollOption {
 	id: number;
 	title: string;
 	metadata: Record<string, unknown>;
-	votes: number;
 }
 
-export interface Tallies {
+export interface Poll {
 	campaign: Campaign;
-	options: TallyOption[];
-	totalVotes: number;
+	options: PollOption[];
 	/** Options in this campaign the requesting user has already voted for. */
 	votedOptionIds: number[];
 	generatedAt: string;
@@ -34,8 +34,6 @@ export interface VotePayload {
 
 export interface VoteResult {
 	vote: VotePayload;
-	/** The option's vote count right after this vote was stored. */
-	optionVotes: number;
 }
 
 export class VotesApiError extends Error {
@@ -83,7 +81,7 @@ async function readJson(response: Response): Promise<unknown> {
 	return body;
 }
 
-function parseTallies(value: unknown): Tallies {
+function parsePoll(value: unknown): Poll {
 	const body = asRecord(value);
 	const campaign = asRecord(body.campaign);
 	if (typeof campaign.id !== "number" || !Array.isArray(body.options)) {
@@ -93,13 +91,12 @@ function parseTallies(value: unknown): Tallies {
 			"The voting API returned data in an unexpected format.",
 		);
 	}
-	const options = body.options.map((raw): TallyOption => {
+	const options = body.options.map((raw): PollOption => {
 		const option = asRecord(raw);
 		return {
 			id: Number(option.id),
 			title: String(option.title ?? ""),
 			metadata: asRecord(option.metadata),
-			votes: Number(option.votes) || 0,
 		};
 	});
 	return {
@@ -109,10 +106,6 @@ function parseTallies(value: unknown): Tallies {
 			metadata: asRecord(campaign.metadata),
 		},
 		options,
-		totalVotes:
-			typeof body.totalVotes === "number"
-				? body.totalVotes
-				: options.reduce((sum, option) => sum + option.votes, 0),
 		votedOptionIds: Array.isArray(body.votedOptionIds)
 			? body.votedOptionIds.map(Number)
 			: [],
@@ -123,12 +116,12 @@ function parseTallies(value: unknown): Tallies {
 	};
 }
 
-/** `GET /api/votes`: the campaign, each option's tally, and the user's votes. */
-export async function fetchTallies(
+/** `GET /api/votes`: the campaign, its options, and the user's own votes. */
+export async function fetchPoll(
 	campaignId: number,
 	userId: string,
 	signal?: AbortSignal,
-): Promise<Tallies> {
+): Promise<Poll> {
 	const params = new URLSearchParams({
 		campaignId: String(campaignId),
 		userId,
@@ -138,7 +131,7 @@ export async function fetchTallies(
 		cache: "no-store",
 		signal,
 	});
-	return parseTallies(await readJson(response));
+	return parsePoll(await readJson(response));
 }
 
 /** `POST /api/votes`: stores one vote for one option. */
@@ -152,9 +145,6 @@ export async function castVote(payload: VotePayload): Promise<VoteResult> {
 			optionId: payload.optionId,
 		}),
 	});
-	const body = asRecord(await readJson(response));
-	return {
-		vote: payload,
-		optionVotes: typeof body.optionVotes === "number" ? body.optionVotes : 0,
-	};
+	await readJson(response);
+	return { vote: payload };
 }

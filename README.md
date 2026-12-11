@@ -156,20 +156,23 @@ serves a small voting API backed by Netlify Database. The tables are defined in
 - `options`: the choices in a campaign. Every option belongs to exactly one
   campaign and has a `title` and `metadata` JSON (see below).
 - `votes`: one row per user per option. The `(user_id, option_id)` primary
-  key rejects duplicate votes.
+  key rejects duplicate votes. `created_at` records when the vote was cast
+  (it is empty for votes cast before timestamps were added).
 
-Every request names a campaign, so tallies and votes never cross between
-clients. Responses are never cached, so polling the `GET` endpoint gives live tallies.
+Every request names a campaign, so votes never cross between clients. This API
+is public, so **it never returns vote counts, shares or totals**: showing
+running results to voters would sway the votes still to come. Results are only
+available to signed-in clients through the [client dashboard](#client-dashboard).
 
 | Method | Path                                    | Description                                                                 |
 | ------ | --------------------------------------- | --------------------------------------------------------------------------- |
-| GET    | `/api/votes?campaignId=<id>`            | The campaign (name, branding) and each of its options with its vote count   |
+| GET    | `/api/votes?campaignId=<id>`            | The campaign (name, branding) and its options, in a fixed order, no counts  |
 | GET    | `/api/votes?campaignId=<id>&userId=<id>` | Same, plus `votedOptionIds`: the options in it that user has voted for     |
 | POST   | `/api/votes`                            | Register a vote: `{ "campaignId": 1, "userId": "abc", "optionId": 1 }`      |
 
 Responses:
 
-- `201`: vote saved. Returns the vote and the option's new count.
+- `201`: vote saved. Returns the vote only.
 - `400`: `campaignId` or `optionId` is not a positive integer, or `userId` is missing, empty or over 200 characters.
 - `404`: the campaign doesn't exist (`GET`), or the option isn't part of that campaign (`POST`).
 - `409`: that user already voted for that option.
@@ -199,7 +202,7 @@ it on every load and renders these keys:
   of these are shown; nested objects are skipped. Up to 8 are shown.
 - `policyTags` is a list of strings (a comma-separated string also works). Up
   to 8 are shown as tags, with duplicates removed.
-- `branding.color` tints the option's tally bar and adds a colour swatch.
+- `branding.color` adds a small colour swatch next to the option.
   `branding.imageUrl` shows a thumbnail next to the option.
 
 A campaign's `metadata` carries the client's gray-label branding:
@@ -217,15 +220,17 @@ A campaign's `metadata` carries the client's gray-label branding:
 `client`, `tagline` and `accentColor` can also be set inside `branding` (with
 `branding.name` for the client), which takes precedence. `fontFamily` must name
 a font the page already loads or the visitor has installed. `disclosure` is
-added to the results note at the bottom of the poll.
+added to the note at the bottom of the poll.
 
 Some rules keep branded polls credible and keep each client's poll separate
 from the others:
 
-- Branding changes the look, never the results. Option colours only tint bars;
-  selection and vote marks always use the campaign accent, so every option is
-  presented the same way. The footer always states that results are raw,
-  unweighted counts, and branding can add to that note but can't replace it.
+- Branding changes the look, never how options are presented. Option colours
+  only show as a swatch; selection and vote marks always use the campaign
+  accent, so every option is presented the same way. The footer always states
+  that results aren't shown and every vote counts the same, and branding can
+  add to that note but can't replace it. The dashboard's charts use one fixed
+  colour, never a client's branding.
 - Metadata is untrusted input. Colours must be hex (`#abc` or `#aabbcc`),
   images must be `https://` URLs or same-site paths, and font names are limited
   to plain characters. Anything else is ignored. Text is never rendered as
@@ -245,7 +250,9 @@ from the others:
 ### Voting page
 
 Each campaign's poll has its own page at `/vote/<campaignId>`. That URL is
-the link to share: opening it goes straight to the campaign's live poll.
+the link to share: opening it goes straight to the campaign's poll. The page
+shows only the options and the vote button (plus a "Your vote" mark on the
+visitor's own picks), never counts, percentages or which option is ahead.
 
 | URL | What it shows |
 | --- | --- |
@@ -268,12 +275,13 @@ import VotingBoard from "./voting/VotingBoard";
 
 <VotingBoard campaignId={42} />;
 // Optional: userId="..." when your app knows who the user is,
-// pollIntervalMs={5000} to change how often tallies refresh.
+// pollIntervalMs={30000} to change how often the poll refreshes.
 // onCampaignChange={(campaign) => …} to react when the campaign loads.
 ```
 
-The component loads the campaign from `GET /api/votes` and re-polls it every
-five seconds while the tab is visible, so tallies stay live. Without a
+The component loads the campaign from `GET /api/votes` and refreshes it every
+30 seconds while the tab is visible, so new options and votes cast in another
+tab show up. Without a
 `userId` prop, each browser gets an anonymous id kept in `localStorage`, and the
 options that id has already voted for are highlighted and locked. Submitting
 sends `{ campaignId, userId, optionId }` to `POST /api/votes`. A `(userId,
@@ -286,6 +294,51 @@ A migration seeds a demo campaign (id 1, "Larkspur Outdoor Co.") with four
 options so the page works on a fresh database, and a later one adds example
 candidate parameters, tags and colours to its options. Delete that campaign when you
 no longer need it; its options and votes are removed with it.
+
+## Client dashboard
+
+The full results of each campaign are on a separate, login-protected
+dashboard for the clients who pay for the polls:
+
+| URL | What it shows |
+| --- | --- |
+| `/dashboard` | The signed-in client's campaigns, with headline numbers. A client with a single campaign goes straight to it |
+| `/dashboard/<id>` | Full results for campaign `<id>` |
+
+For each campaign it shows total votes, unique voters, votes per voter, votes
+in the last 24 hours and 7 days, the time of the last vote, every option
+ranked by votes with its share of votes and share of voters, and votes per
+day for the last 14 days (UTC). The numbers refresh every 30 seconds, and the
+results table can be downloaded as CSV.
+
+The data comes from a separate Netlify Function, `netlify/functions/dashboard.mts`:
+
+| Method | Path | Description |
+| ------ | ---- | ----------- |
+| GET | `/api/dashboard/campaigns` | The campaigns the signed-in user can see, with totals |
+| GET | `/api/dashboard/campaigns/<id>` | Full metrics for one of those campaigns |
+
+**Access.** Clients log in with Netlify Identity (email and password). Every
+request is checked on the server from the Identity session cookie:
+
+- Not logged in: `401`, and the dashboard shows the login form.
+- A user with the `admin` role sees every campaign.
+- Anyone else sees only campaigns whose `manager_id` equals their Identity user
+  id. Any other campaign id returns the same `404` as a missing one, so the API
+  doesn't reveal which campaigns exist.
+
+**Adding a client.**
+
+1. Invite the client from Netlify Identity. Accounts are meant to be
+   invitation-only. The invite email links back to the site, where the client
+   picks a password and lands on the dashboard.
+2. A client with no campaigns sees their account ID on the dashboard. Set
+   `campaigns.manager_id` to that ID for each of their campaigns.
+3. To see every campaign yourself, give your own Identity user the `admin` role.
+
+Password resets work from the "Forgot your password?" link on the login form.
+Login runs only on Netlify deploys (Netlify Identity doesn't run under `netlify
+dev` or plain `vite`).
 
 ## Caching
 

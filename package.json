@@ -38,6 +38,7 @@
 	},
 	"dependencies": {
 		"@netlify/database": "^2.0.4",
+		"@netlify/identity": "^2.0.1",
 		"hono": "4.11.1",
 		"react": "19.2.1",
 		"react-dom": "19.2.1"
