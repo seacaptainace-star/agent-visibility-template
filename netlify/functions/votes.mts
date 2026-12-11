@@ -1,9 +1,14 @@
 // Voting API backed by Netlify Database (the `campaigns`, `options` and `votes`
 // tables defined in prisma/schema.prisma).
 //
-//   GET  /api/votes?campaignId=<id>               Campaign details and the tally for each of its options.
+//   GET  /api/votes?campaignId=<id>               Campaign details and its options (no counts).
 //   GET  /api/votes?campaignId=<id>&userId=<id>   Same, plus the options in it that user voted for.
 //   POST /api/votes   Register one vote: { "campaignId": 1, "userId": "...", "optionId": 1 }
+//
+// This API is public, so it never returns vote counts, shares or totals:
+// showing running results to voters would sway the votes still to come. The
+// results are only available to signed-in clients through the dashboard API
+// (netlify/functions/dashboard.mts).
 //
 // Every request is scoped to one campaign (one PR-firm client), so tallies and
 // votes never cross from one client's campaign into another's: a vote is only
@@ -27,11 +32,10 @@ type CampaignRow = {
 	metadata: unknown;
 };
 
-type TallyRow = {
+type OptionRow = {
 	id: number;
 	title: string;
 	metadata: unknown;
-	votes: number;
 };
 
 const noStore = { "Cache-Control": "no-store" };
@@ -85,15 +89,15 @@ async function getCampaign(campaignId: number): Promise<CampaignRow | undefined>
 	return campaign;
 }
 
-async function getTallies(campaignId: number): Promise<TallyRow[]> {
+// Options are always listed in a fixed order (by id), never by popularity,
+// so the order itself doesn't hint at which option is ahead.
+async function getOptions(campaignId: number): Promise<OptionRow[]> {
 	return (await sql()`
-		SELECT o.id, o.title, o.metadata, COUNT(v.user_id)::int AS votes
+		SELECT o.id, o.title, o.metadata
 		FROM options o
-		LEFT JOIN votes v ON v.option_id = o.id
 		WHERE o.campaign_id = ${campaignId}
-		GROUP BY o.id
 		ORDER BY o.id
-	`) as TallyRow[];
+	`) as OptionRow[];
 }
 
 const CAMPAIGN_ID_MESSAGE = "campaignId is required and must be a positive integer.";
@@ -118,8 +122,7 @@ async function handleGet(req: Request): Promise<Response> {
 	if (!campaign) {
 		return errorResponse(404, "campaign_not_found", `Campaign ${campaignId} does not exist.`);
 	}
-	const options = await getTallies(campaignId);
-	const totalVotes = options.reduce((sum, option) => sum + option.votes, 0);
+	const options = await getOptions(campaignId);
 
 	let votedOptionIds: number[] | undefined;
 	if (userId !== null) {
@@ -136,7 +139,6 @@ async function handleGet(req: Request): Promise<Response> {
 	return json({
 		campaign,
 		options,
-		totalVotes,
 		...(votedOptionIds ? { userId, votedOptionIds } : {}),
 		generatedAt: new Date().toISOString(),
 	});
@@ -195,11 +197,8 @@ async function handlePost(req: Request): Promise<Response> {
 	}
 	if (inserted.length === 0) return optionNotFound();
 
-	const [tally] = (await sql()`
-		SELECT COUNT(*)::int AS votes FROM votes WHERE option_id = ${optionId}
-	`) as { votes: number }[];
-
-	return json({ vote: { campaignId, userId, optionId }, optionVotes: tally?.votes ?? 0 }, 201);
+	// Only the vote itself is echoed back: no count for the option.
+	return json({ vote: { campaignId, userId, optionId } }, 201);
 }
 
 export default async (req: Request): Promise<Response> => {

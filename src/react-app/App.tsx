@@ -263,6 +263,8 @@ export default function App() {
 				</p>
 				<p>
 					<Link href="/vote">Vote in the live campaign poll →</Link>
+					{" · "}
+					<Link href="/dashboard">Client results dashboard →</Link>
 				</p>
 				{usingFallback && (
 					<p className="muted">

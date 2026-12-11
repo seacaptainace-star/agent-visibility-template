@@ -1,9 +1,9 @@
 // Prisma schema for the voting data model.
 //
-// This file is the source of truth for the `options` and `votes` tables. The
-// database is Netlify Database (managed Postgres), which provides its
-// connection string to the site automatically as NETLIFY_DB_URL — there is no
-// connection string to configure by hand.
+// This file is the source of truth for the `campaigns`, `options` and `votes`
+// tables. The database is Netlify Database (managed Postgres), which provides
+// its connection string to the site automatically as NETLIFY_DB_URL — there is
+// no connection string to configure by hand.
 //
 // Schema changes are applied by Netlify, not by the build command: every
 // change here must be saved as a SQL migration in netlify/database/migrations/
@@ -57,9 +57,12 @@ model Option {
 }
 
 model Vote {
-  userId   String @map("user_id")
-  optionId Int    @map("option_id")
-  option   Option @relation(fields: [optionId], references: [id], onDelete: Cascade)
+  userId    String    @map("user_id")
+  optionId  Int       @map("option_id")
+  option    Option    @relation(fields: [optionId], references: [id], onDelete: Cascade)
+  // When the vote was cast. NULL for votes cast before timestamps were
+  // recorded; the client dashboard counts those as "undated".
+  createdAt DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
 
   // One row per (user, option): the primary key itself rejects a second vote
   // from the same user for the same option.

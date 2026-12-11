@@ -1,4 +1,4 @@
-// A small client-side router for the two pages of the app. It covers what the
+// A small client-side router for the pages of the app. It covers what the
 // app needs (path matching, canonical URLs, history navigation and links)
 // without a routing dependency.
 //
@@ -6,6 +6,8 @@
 //   /vote/<id>         The poll for campaign <id>: the canonical, shareable URL.
 //   /vote              Redirects (in the browser) to /vote/<DEFAULT_CAMPAIGN_ID>.
 //   /vote?campaignId=<id>   Older link format, redirected to /vote/<id>.
+//   /dashboard         Client dashboard: the signed-in client's campaigns.
+//   /dashboard/<id>    Full results for campaign <id> (login required).
 //
 // Deep links work on Netlify because `_redirects` serves index.html for every
 // path that isn't a file, and the router picks the page from the URL.
@@ -25,10 +27,21 @@ const MAX_ID = 2_147_483_647; // Postgres INTEGER, the type of campaigns.id
 export type Route =
 	| { name: "home" }
 	| { name: "poll"; campaignId: number }
-	| { name: "poll-invalid"; raw: string };
+	| { name: "poll-invalid"; raw: string }
+	| { name: "dashboard" }
+	| { name: "dashboard-campaign"; campaignId: number }
+	| { name: "dashboard-invalid"; raw: string };
 
 export function pollPath(campaignId: number): string {
 	return `/vote/${campaignId}`;
+}
+
+export const DASHBOARD_PATH = "/dashboard";
+
+export function dashboardPath(campaignId?: number): string {
+	return campaignId === undefined
+		? DASHBOARD_PATH
+		: `${DASHBOARD_PATH}/${campaignId}`;
 }
 
 function parseCampaignId(raw: string): number | null {
@@ -45,8 +58,21 @@ function decode(segment: string): string {
 	}
 }
 
+function matchDashboard(path: string): Route {
+	const rest = path.slice(DASHBOARD_PATH.length + 1);
+	if (!rest) return { name: "dashboard" };
+	const raw = decode(rest);
+	const campaignId = parseCampaignId(raw);
+	return campaignId === null
+		? { name: "dashboard-invalid", raw }
+		: { name: "dashboard-campaign", campaignId };
+}
+
 export function matchRoute(pathname: string, search: string): Route {
 	const path = pathname.replace(/\/+$/, "") || "/";
+	if (path === DASHBOARD_PATH || path.startsWith(`${DASHBOARD_PATH}/`)) {
+		return matchDashboard(path);
+	}
 	if (path !== "/vote" && !path.startsWith("/vote/")) return { name: "home" };
 
 	const rest = path.slice("/vote".length + 1);
@@ -62,6 +88,12 @@ export function matchRoute(pathname: string, search: string): Route {
 
 /** The URL a route should be shown and shared under, or null to leave it. */
 function canonicalUrl(route: Route, location: Location): string | null {
+	if (route.name === "dashboard" || route.name === "dashboard-campaign") {
+		const path = dashboardPath(
+			route.name === "dashboard" ? undefined : route.campaignId,
+		);
+		return `${path}${location.search}${location.hash}`;
+	}
 	if (route.name !== "poll") return null;
 	const params = new URLSearchParams(location.search);
 	params.delete("campaignId");

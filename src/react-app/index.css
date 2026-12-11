@@ -43,3 +43,12 @@ a:hover {
 		background: #14110e;
 	}
 }
+
+/* Shown while a link from a login email (invite, password reset) is checked. */
+.auth-callback {
+	max-width: 26rem;
+	margin: 6rem auto;
+	padding: 0 1.25rem;
+	text-align: center;
+	opacity: 0.75;
+}
