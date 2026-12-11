@@ -174,29 +174,94 @@ Responses:
 - `404`: the campaign doesn't exist (`GET`), or the option isn't part of that campaign (`POST`).
 - `409`: that user already voted for that option.
 
-### Option metadata
+### Option and campaign metadata
 
 Each option's `metadata` column (`JSONB`, defaulting to `{}`, never null) holds
-whatever a client needs on its choices without a schema change. Examples are
-candidate parameters, policy tags or branding attributes:
+whatever a client needs on its choices without a schema change, such as
+candidate parameters, policy tags or branding attributes. The voting page reads
+it on every load and renders these keys:
 
 ```json
 {
 	"description": "Leans into slow travel and multi-day routes.",
-	"candidate": { "party": "Independent", "district": "4" },
+	"candidate": { "party": "Independent", "district": "4", "incumbent": true },
 	"policyTags": ["housing", "transit"],
-	"branding": { "color": "#c2552d", "imageUrl": "https://example.com/a.png" }
+	"branding": {
+		"color": "#c2552d",
+		"imageUrl": "https://example.com/a.png",
+		"imageAlt": "Portrait of the candidate"
+	}
 }
 ```
 
-The voting API returns each option's `metadata` as stored, so any key is
-available to the page. The built-in voting page currently displays only
-`description`. Other keys are kept and passed through for your own UI to use.
+- `candidate` can hold any keys. Each one is shown as a labelled value (`bestFor`
+  and `best_for` both display as "Best for"). Text, numbers, booleans and lists
+  of these are shown; nested objects are skipped. Up to 8 are shown.
+- `policyTags` is a list of strings (a comma-separated string also works). Up
+  to 8 are shown as tags, with duplicates removed.
+- `branding.color` tints the option's tally bar and adds a colour swatch.
+  `branding.imageUrl` shows a thumbnail next to the option.
+
+A campaign's `metadata` carries the client's gray-label branding:
+
+```json
+{
+	"client": "Larkspur Outdoor Co.",
+	"tagline": "Four slogans are on the shortlist.",
+	"accentColor": "#c2552d",
+	"branding": { "logoUrl": "https://example.com/logo.svg", "fontFamily": "Georgia" },
+	"disclosure": "Commissioned by the Riverside Herald."
+}
+```
+
+`client`, `tagline` and `accentColor` can also be set inside `branding` (with
+`branding.name` for the client), which takes precedence. `fontFamily` must name
+a font the page already loads or the visitor has installed. `disclosure` is
+added to the results note at the bottom of the poll.
+
+Some rules keep branded polls credible and keep each client's poll separate
+from the others:
+
+- Branding changes the look, never the results. Option colours only tint bars;
+  selection and vote marks always use the campaign accent, so every option is
+  presented the same way. The footer always states that results are raw,
+  unweighted counts, and branding can add to that note but can't replace it.
+- Metadata is untrusted input. Colours must be hex (`#abc` or `#aabbcc`),
+  images must be `https://` URLs or same-site paths, and font names are limited
+  to plain characters. Anything else is ignored. Text is never rendered as
+  HTML, and images that fail to load are hidden. Images are requested without
+  a referrer.
+- Branding is applied as CSS variables on that campaign's board only, so it
+  can't leak into another board or the rest of the page.
+- Anonymous voter ids are kept per campaign, so a visitor's votes in different
+  clients' campaigns can't be linked through a shared id. (A browser that used
+  the earlier shared id keeps it for the first campaign it opens after the
+  change.) If you pass your own `userId`, choose whether to scope it per
+  campaign yourself.
+- Other keys are ignored by the page but are still returned by `GET
+  /api/votes`, which is public. Don't put private data in either metadata
+  column.
 
 ### Voting page
 
-`/vote` shows a live poll for campaign 1, and `/vote/<id>` for any other
-campaign. The page is a thin wrapper around a reusable component:
+Each campaign's poll has its own page at `/vote/<campaignId>`. That URL is
+the link to share: opening it goes straight to the campaign's live poll.
+
+| URL | What it shows |
+| --- | --- |
+| `/vote/<id>` | The poll for campaign `<id>` (the canonical, shareable URL) |
+| `/vote` | Redirects to `/vote/1`, the demo campaign |
+| `/vote?campaignId=<id>` | Older link format, redirects to `/vote/<id>` |
+| `/vote/abc`, `/vote/0` | An "isn't a campaign id" message |
+| `/vote/<unknown id>` | A "campaign doesn't exist" message |
+
+Routing happens in the browser (`src/react-app/router.tsx`), so moving between
+the home page and a poll doesn't reload the page, and back/forward work. Deep
+links work on Netlify because `_redirects` serves `index.html` for any path
+that isn't a file. The page title is set to the campaign's name and client, and
+a "Share poll" button opens the device's share sheet or copies the link.
+
+The page is a thin wrapper around a reusable component:
 
 ```tsx
 import VotingBoard from "./voting/VotingBoard";
@@ -204,6 +269,7 @@ import VotingBoard from "./voting/VotingBoard";
 <VotingBoard campaignId={42} />;
 // Optional: userId="..." when your app knows who the user is,
 // pollIntervalMs={5000} to change how often tallies refresh.
+// onCampaignChange={(campaign) => …} to react when the campaign loads.
 ```
 
 The component loads the campaign from `GET /api/votes` and re-polls it every
@@ -213,12 +279,12 @@ options that id has already voted for are highlighted and locked. Submitting
 sends `{ campaignId, userId, optionId }` to `POST /api/votes`. A `(userId,
 optionId)` pair that is already stored is never sent again, double-clicks send
 a single request, and a `409` from the API (for example a vote cast in another
-tab) just marks the option as voted. The campaign's `metadata` can set
-`client`, `tagline` and `accentColor` (hex), and option `metadata` can set a
-`description`.
+tab) just marks the option as voted. Branding and option details come from
+metadata, as described above.
 
 A migration seeds a demo campaign (id 1, "Larkspur Outdoor Co.") with four
-options so the page works on a fresh database. Delete that campaign when you
+options so the page works on a fresh database, and a later one adds example
+candidate parameters, tags and colours to its options. Delete that campaign when you
 no longer need it; its options and votes are removed with it.
 
 ## Caching

@@ -26,7 +26,11 @@ model Campaign {
   // The campaigner who manages this campaign.
   managerId String   @map("manager_id")
   name      String
-  // Custom branding for the campaign (logo, colours, fonts, …).
+  // Custom gray-label branding for the campaign, read by the voting page:
+  //   { "client": "…", "tagline": "…", "accentColor": "#c2552d",
+  //     "branding": { "logoUrl": "https://…", "fontFamily": "…" },
+  //     "disclosure": "…" }
+  // See the README ("Option and campaign metadata") for every key.
   metadata  Json     @default("{}")
   options   Option[]
 
