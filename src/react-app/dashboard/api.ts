@@ -2,7 +2,7 @@
 // plus the request helper the admin portal's client (../admin/api.ts) shares.
 // The Identity session cookie (`nf_jwt`) goes with every same-origin request,
 // so these calls only need to handle the session having expired.
-import { refreshSession } from "@netlify/identity";
+import { recoverSession } from "../auth/identity";
 
 export interface Viewer {
 	id: string;
@@ -110,7 +110,8 @@ function send(method: string, path: string, body: unknown, signal?: AbortSignal)
 
 /**
  * Sends a request to one of the login-protected APIs and returns the response,
- * refreshing an expired session once. Throws DashboardApiError for errors.
+ * restoring the session and retrying once on a 401. Throws DashboardApiError
+ * for errors.
  */
 export async function apiFetch(
 	method: string,
@@ -118,9 +119,11 @@ export async function apiFetch(
 	{ body, signal }: { body?: unknown; signal?: AbortSignal } = {},
 ): Promise<Response> {
 	let response = await send(method, path, body, signal);
-	// The access token lasts an hour. If it lapsed (e.g. the laptop slept),
-	// refresh it once and retry before treating the user as logged out.
-	if (response.status === 401 && (await refreshSession().catch(() => null))) {
+	// The access token lasts an hour. A 401 usually means it lapsed (the laptop
+	// slept, or a background refresh failed), not that the user logged out:
+	// refresh or rebuild the session, then retry once. Only a second 401, or no
+	// session left to restore, counts as the session having ended.
+	if (response.status === 401 && (await recoverSession())) {
 		response = await send(method, path, body, signal);
 	}
 	const type = response.headers.get("content-type") ?? "";
