@@ -1,4 +1,3 @@
-import { logout } from "@netlify/identity";
 import {
 	type ReactNode,
 	useCallback,
@@ -11,6 +10,7 @@ import {
 	clearPendingFlow,
 	displayName,
 	peekPendingFlow,
+	signOut,
 	useIdentityUser,
 } from "../auth/identity";
 import AdminPortal from "../admin/AdminPortal";
@@ -162,7 +162,7 @@ export default function DashboardPage({ campaignId, admin }: DashboardPageProps)
 								type="button"
 								className="db-ghost"
 								onClick={() => {
-									void logout().catch(() => undefined);
+									void signOut().catch(() => undefined);
 								}}
 							>
 								Log out
