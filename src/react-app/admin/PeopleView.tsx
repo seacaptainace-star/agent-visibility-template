@@ -1,5 +1,5 @@
 import { type FormEvent, useCallback, useMemo, useState } from "react";
-import { useIdentityUser } from "../auth/identity";
+import { useIdentityUser } from "../auth/session";
 import { ErrorBlock, PageSkeleton, formatRelative, useLoad } from "../dashboard/common";
 import { Link, adminPaths } from "../router";
 import {
@@ -117,6 +117,8 @@ export default function PeopleView({ onExpired }: { onExpired: () => void }) {
 					<div>
 						<dt>{ACCESS_LABELS.analyst}</dt>
 						<dd>{ACCESS_HELP.analyst} for the clients listed</dd>
+						<dt>{ACCESS_LABELS.manager}</dt>
+						<dd>{ACCESS_HELP.manager} for the clients listed</dd>
 					</div>
 					<div>
 						<dt>{ACCESS_LABELS.viewer}</dt>
@@ -311,6 +313,7 @@ function InvitePerson({
 							>
 								<option value="viewer">{ACCESS_LABELS.viewer}: {ACCESS_HELP.viewer.toLowerCase()}</option>
 								<option value="analyst">{ACCESS_LABELS.analyst}: {ACCESS_HELP.analyst.toLowerCase()}</option>
+								<option value="manager">{ACCESS_LABELS.manager}: {ACCESS_HELP.manager.toLowerCase()}</option>
 							</select>
 						</label>
 					</div>

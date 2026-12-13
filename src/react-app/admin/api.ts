@@ -1,12 +1,13 @@
 // Client for the admin portal API (netlify/functions/admin.mts). Every call
-// needs a signed-in user with the admin role; the server re-checks it.
+// needs a signed-in user; the server scopes managers to their clients' polls.
 import {
 	type CampaignStatus,
 	type ClientRef,
 	apiJson,
 } from "../dashboard/api";
 
-export type MemberAccess = "viewer" | "analyst";
+export type MemberAccess = "viewer" | "analyst" | "manager";
+export type Participation = "public" | "invite";
 export type PersonStatus = "active" | "invited" | "unconfirmed";
 
 export interface AdminClient {
@@ -67,13 +68,14 @@ export interface CampaignConfig {
 		id: number;
 		name: string;
 		status: CampaignStatus;
+		participation: Participation;
 		metadata: Record<string, unknown>;
 		client: ClientRef | null;
 		createdAt: string | null;
 	};
 	options: AdminOption[];
 	totalVotes: number;
-	clients: ClientRef[];
+	invites: { unused: number; used: number };
 }
 
 export interface Person {
@@ -115,6 +117,7 @@ export const createCampaign = (body: {
 	clientId: number;
 	name: string;
 	status?: CampaignStatus;
+	participation?: Participation;
 	metadata?: Record<string, unknown>;
 	options?: { title: string; metadata?: Record<string, unknown> }[];
 }) => send<CampaignConfig>("POST", "/campaigns", body);
@@ -122,8 +125,12 @@ export const fetchCampaignConfig = (id: number, signal?: AbortSignal) =>
 	get<CampaignConfig>(`/campaigns/${id}`, signal);
 export const updateCampaign = (
 	id: number,
-	body: Partial<{ name: string; clientId: number; status: CampaignStatus; metadata: Record<string, unknown> }>,
+	body: Partial<{ name: string; status: CampaignStatus; participation: Participation; metadata: Record<string, unknown> }>,
 ) => send<CampaignConfig>("PATCH", `/campaigns/${id}`, body);
+export const generatePollInvites = (id: number, count: number) =>
+	send<{ codes: string[] }>("POST", `/campaigns/${id}/invites`, { count });
+export const revokePollInvites = (id: number) =>
+	send<{ revoked: number }>("DELETE", `/campaigns/${id}/invites`);
 export const deleteCampaign = (id: number) => send<unknown>("DELETE", `/campaigns/${id}`);
 export const duplicateCampaign = (id: number) => send<CampaignConfig>("POST", `/campaigns/${id}/duplicate`);
 export const resetVotes = (id: number) => send<{ deletedVotes: number }>("POST", `/campaigns/${id}/reset-votes`);

@@ -2,11 +2,12 @@ import {
 	AuthError,
 	MissingIdentityError,
 	acceptInvite,
-	login,
 	requestPasswordRecovery,
 	updateUser,
 } from "@netlify/identity";
 import { type FormEvent, type ReactNode, useState } from "react";
+import { signIn } from "../auth/session";
+import { dashboardPath } from "../router";
 
 type Notice = { tone: "error" | "success" | "info"; text: string };
 
@@ -80,8 +81,7 @@ export function LoginPanel({ initialNotice }: { initialNotice?: Notice | null })
 		setBusy(true);
 		setNotice(null);
 		try {
-			// On success the auth listener swaps this panel for the dashboard.
-			await login(email.trim(), password);
+			await signIn(email.trim(), password);
 		} catch (error) {
 			setNotice({ tone: "error", text: describeError(error, "login") });
 			setBusy(false);
@@ -277,12 +277,15 @@ export function AcceptInvitePanel({
 				busyLabel="Setting up…"
 				onSubmit={async (password) => {
 					const user = await acceptInvite(token, password);
-					// acceptInvite() starts a browser session but doesn't write the
-					// `nf_jwt` cookie the dashboard API reads, so log in once with the
-					// new password to set it. If that fails, the account still exists
-					// and the login form takes over.
 					if (user.email) {
-						await login(user.email, password).catch(() => undefined);
+						try {
+							await signIn(user.email, password);
+							window.location.replace(dashboardPath());
+							return;
+						} catch {
+							onDone();
+							return;
+						}
 					}
 					onDone();
 				}}

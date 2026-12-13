@@ -109,7 +109,7 @@ function OnboardClient({ onExpired, onCancel }: { onExpired: () => void; onCance
 	const [contactEmail, setContactEmail] = useState("");
 	const [notes, setNotes] = useState("");
 	const [invite, setInvite] = useState(true);
-	const [access, setAccess] = useState<MemberAccess>("analyst");
+	const [access, setAccess] = useState<MemberAccess>("manager");
 	const { busy, notice, setNotice, run } = useAction(onExpired);
 
 	async function submit(event: FormEvent<HTMLFormElement>) {
@@ -150,7 +150,7 @@ function OnboardClient({ onExpired, onCancel }: { onExpired: () => void; onCance
 							maxLength={200}
 							value={name}
 							onChange={(event) => setName(event.target.value)}
-							placeholder="Larkspur Outdoor Co."
+							placeholder="Example: Alder Creek Water District"
 						/>
 					</label>
 					<label className="db-field">
@@ -161,7 +161,7 @@ function OnboardClient({ onExpired, onCancel }: { onExpired: () => void; onCance
 							type="email"
 							value={contactEmail}
 							onChange={(event) => setContactEmail(event.target.value)}
-							placeholder="marketing@client.example"
+							placeholder="organizer@client.example"
 						/>
 					</label>
 				</div>
@@ -190,7 +190,7 @@ function OnboardClient({ onExpired, onCancel }: { onExpired: () => void; onCance
 						</label>
 						{invite && (
 							<div className="ad-radios" role="radiogroup" aria-label="Their access">
-								{(["viewer", "analyst"] as const).map((level) => (
+								{(["viewer", "analyst", "manager"] as const).map((level) => (
 									<label key={level} className="ad-radio">
 										<input
 											type="radio"

@@ -26,6 +26,7 @@ export interface VotingBoardProps {
 	 * otherwise an anonymous id remembered in this browser is used.
 	 */
 	userId?: string;
+	invite?: string | null;
 	/**
 	 * How often the options and the voter's own votes (e.g. cast in another
 	 * tab) are refreshed while the tab is visible.
@@ -68,6 +69,7 @@ function applyVote(
 export default function VotingBoard({
 	campaignId,
 	userId: explicitUserId,
+	invite,
 	pollIntervalMs = 30_000,
 	onCampaignChange,
 }: VotingBoardProps) {
@@ -98,7 +100,7 @@ export default function VotingBoard({
 		const controller = new AbortController();
 		inFlight.current = controller;
 		try {
-			const next = await fetchPoll(campaignId, userId, controller.signal);
+			const next = await fetchPoll(campaignId, userId, controller.signal, invite);
 			if (seq !== requestSeq.current) return;
 			setPoll(next);
 			setLoadError(null);
@@ -111,7 +113,7 @@ export default function VotingBoard({
 				error instanceof Error ? error : new Error("Could not load the poll."),
 			);
 		}
-	}, [campaignId, userId, discardPendingFetches]);
+	}, [campaignId, userId, invite, discardPendingFetches]);
 
 	useEffect(() => {
 		setPoll(null);
@@ -137,7 +139,7 @@ export default function VotingBoard({
 
 	async function handleSubmit(event: FormEvent<HTMLFormElement>) {
 		event.preventDefault();
-		if (!poll || selectedId === null || submittingRef.current) return;
+		if (!poll || poll.preview || poll.inviteUsed || poll.campaign.status !== "live" || selectedId === null || submittingRef.current) return;
 
 		const optionId = selectedId;
 		const title =
@@ -156,14 +158,20 @@ export default function VotingBoard({
 		setSubmitting(true);
 		setFeedback(null);
 		try {
-			await castVote(payload);
+			await castVote(payload, invite);
 			discardPendingFetches();
-			setPoll((current) => applyVote(current, campaignId, optionId));
+			setPoll((current) => {
+				const next = applyVote(current, campaignId, optionId);
+				return next && invite ? { ...next, inviteUsed: true } : next;
+			});
 			setSelectedId(null);
 			setJustVotedId(optionId);
 			setFeedback({ tone: "success", text: `Vote recorded for “${title}”.` });
 		} catch (error) {
-			if (error instanceof VotesApiError && error.status === 409) {
+			if (error instanceof VotesApiError && error.code === "invite_used") {
+				setSelectedId(null);
+				setFeedback({ tone: "info", text: error.message });
+			} else if (error instanceof VotesApiError && error.code === "already_voted") {
 				// The database already holds this (userId, optionId) pair, e.g.
 				// from another tab. It was counted once; mark it as voted.
 				discardPendingFetches();
@@ -180,7 +188,7 @@ export default function VotingBoard({
 				setSelectedId(null);
 				setFeedback({
 					tone: "error",
-					text: `“${title}” is no longer part of this campaign.`,
+					text: error.message,
 				});
 			} else {
 				setFeedback({
@@ -237,7 +245,8 @@ export default function VotingBoard({
 	}
 	// Draft polls are only shown to admins as a preview; closed polls stay
 	// readable. Neither accepts votes.
-	const open = campaign.status === "live";
+	const jurisdiction = typeof campaign.metadata.jurisdiction === "string" ? campaign.metadata.jurisdiction : "";
+	const open = campaign.status === "live" && !current.preview && !current.inviteUsed;
 	const selected = open
 		? (options.find((option) => option.id === selectedId) ?? null)
 		: null;
@@ -262,6 +271,7 @@ export default function VotingBoard({
 						/>
 					)}
 					{brand.client && <p className="vb-client">{brand.client}</p>}
+					{jurisdiction && <p className="vb-jurisdiction">{jurisdiction}</p>}
 					<h2 className="vb-title" id={headingId}>
 						{campaign.name}
 					</h2>
@@ -269,12 +279,13 @@ export default function VotingBoard({
 				</div>
 			</header>
 
-			{campaign.status === "draft" && (
+			{current.preview && (
 				<p className="vb-banner vb-banner-draft" role="status">
-					Draft preview. Only admins can see this poll, and it doesn't accept
-					votes until it is set live in the admin portal.
+					Manager preview. This view doesn’t accept responses.
 				</p>
 			)}
+			{current.inviteUsed && <p className="vb-banner" role="status">A response has been recorded for this invitation.</p>}
+			{campaign.participation === "invite" && open && <p className="vb-banner">This invitation accepts one response. Please don’t forward the link.</p>}
 			{campaign.status === "closed" && (
 				<p className="vb-banner vb-banner-closed" role="status">
 					Voting in this poll has closed. Thank you to everyone who took part.
@@ -415,9 +426,11 @@ export default function VotingBoard({
 							disabled={selected === null || submitting}
 						>
 							{!open
-								? campaign.status === "closed"
+								? current.inviteUsed
+									? "Response recorded"
+									: campaign.status === "closed"
 									? "Voting has closed"
-									: "Voting opens when the poll is live"
+									: "Preview only"
 								: submitting
 								? "Submitting…"
 								: selected
@@ -438,14 +451,10 @@ export default function VotingBoard({
 
 			<footer className="vb-foot">
 				<p className="vb-method">
-					Results aren't shown on this page, so earlier votes can't influence
-					later ones. Each voter can vote once per option, and every vote counts
-					the same.
+					Results are shared only with authorized workspace users. {campaign.participation === "invite" ? "Each invitation accepts one response." : "The poll records one response per option from this browser."}
 					{brand.disclosure && <> {brand.disclosure}</>}
 				</p>
-				<span>
-					Voting as <code title={userId}>{userId.slice(0, 8)}</code>
-				</span>
+				{campaign.participation === "public" && !current.preview && <span>Browser ID <code>{userId.slice(0, 8)}</code></span>}
 			</footer>
 		</section>
 	);
@@ -493,7 +502,7 @@ function BoardError({
 			</h2>
 			<p className="vb-tagline">
 				{notFound
-					? "Check the campaign id in the link. The poll may also not be open yet."
+					? "Check that you opened the complete link from the organizer. The poll may not be open yet, or your invitation may have been revoked."
 					: unavailable
 						? "The voting API runs as a Netlify Function. Open this page on a Netlify deploy or under netlify dev."
 						: error.message}

@@ -8,15 +8,19 @@
 //     (`client_members`), at that membership's access level:
 //       viewer   results, charts and the results CSV
 //       analyst  everything a viewer gets, plus the vote-level export
+//       manager  everything an analyst gets, plus management of that client's polls
 import { getDatabase } from "@netlify/database";
-import { admin, getUser, type User } from "@netlify/identity";
+import type { Context } from "@netlify/functions";
+import { admin, type User } from "@netlify/identity";
+import { IdentityUnavailable, readIdentityUser } from "./identity-session.mts";
 
 export const ADMIN_ROLE = "admin";
-export const ACCESS_LEVELS = ["viewer", "analyst"] as const;
+export const ACCESS_LEVELS = ["viewer", "analyst", "manager"] as const;
 export type AccessLevel = (typeof ACCESS_LEVELS)[number];
 
 export const CAMPAIGN_STATUSES = ["draft", "live", "closed"] as const;
 export type CampaignStatus = (typeof CAMPAIGN_STATUSES)[number];
+export type Participation = "public" | "invite";
 
 // Per-user, private data: never let a shared cache keep it.
 export const privateNoStore = { "Cache-Control": "private, no-store", Vary: "Cookie" };
@@ -90,8 +94,8 @@ export type Viewer = { id: string; email: string | null; isAdmin: boolean };
  * so a demoted or deleted admin loses access immediately rather than when
  * their session token expires.
  */
-export async function currentViewer({ verifyAdmin = false } = {}): Promise<Viewer | null> {
-	const user = await getUser();
+export async function currentViewer(context: Context, { verifyAdmin = false } = {}): Promise<Viewer | null> {
+	const user = await readIdentityUser(context);
 	if (!user) return null;
 	let isAdmin = rolesOf(user).has(ADMIN_ROLE);
 	if (isAdmin && verifyAdmin) {
@@ -101,7 +105,7 @@ export async function currentViewer({ verifyAdmin = false } = {}): Promise<Viewe
 			// A deleted user can't be confirmed: treat them as signed out.
 			const status = (error as { status?: number }).status;
 			if (status === 404) return null;
-			throw error;
+			throw new IdentityUnavailable();
 		}
 	}
 	return { id: user.id, email: user.email ?? null, isAdmin };
@@ -117,7 +121,7 @@ export async function campaignAccess(
 	campaignId: number,
 ): Promise<{ access: AccessLevel | "admin"; campaign: CampaignRow } | null> {
 	const [campaign] = await rows<CampaignRow & { member_access: AccessLevel | null }>(sql()`
-		SELECT c.id, c.name, c.metadata, c.status, c.client_id, c.created_at,
+		SELECT c.id, c.name, c.metadata, c.status, c.participation, c.client_id, c.created_at,
 			cl.name AS client_name, m.access AS member_access
 		FROM campaigns c
 		LEFT JOIN clients cl ON cl.id = c.client_id
@@ -135,6 +139,7 @@ export type CampaignRow = {
 	name: string;
 	metadata: unknown;
 	status: CampaignStatus;
+	participation: Participation;
 	client_id: number | null;
 	client_name: string | null;
 	created_at: unknown;
@@ -142,5 +147,17 @@ export type CampaignRow = {
 
 /** Whether an access level may download vote-level data. */
 export function canExportVotes(access: AccessLevel | "admin"): boolean {
-	return access === "admin" || access === "analyst";
+	return access === "admin" || access === "analyst" || access === "manager";
+}
+
+export function canManageCampaign(access: AccessLevel | "admin" | null | undefined): boolean {
+	return access === "admin" || access === "manager";
+}
+
+export async function managedClientIds(viewer: Viewer): Promise<number[] | null> {
+	if (viewer.isAdmin) return null;
+	const memberships = await rows<{ client_id: number }>(sql()`
+		SELECT client_id FROM client_members WHERE user_id = ${viewer.id} AND access = 'manager'
+	`);
+	return memberships.map((membership) => membership.client_id);
 }

@@ -1,163 +1,117 @@
-// Voting API backed by Netlify Database (the `campaigns`, `options` and `votes`
-// tables defined in prisma/schema.prisma).
-//
-//   GET  /api/votes?campaignId=<id>               Campaign details and its options (no counts).
-//   GET  /api/votes?campaignId=<id>&userId=<id>   Same, plus the options in it that user voted for.
-//   POST /api/votes   Register one vote: { "campaignId": 1, "userId": "...", "optionId": 1 }
-//
-// This API is public, so it never returns vote counts, shares or totals:
-// showing running results to voters would sway the votes still to come. The
-// results are only available to signed-in clients through the dashboard API
-// (netlify/functions/dashboard.mts).
-//
-// Every request is scoped to one campaign (one PR-firm client), so tallies and
-// votes never cross from one client's campaign into another's: a vote is only
-// accepted when the option belongs to the campaign named in the request.
-//
-// The `votes` primary key is (user_id, option_id), so the database itself
-// rejects a second vote from the same user for the same option. That
-// rejection is reported to the client as 409 Conflict.
-//
-// Campaigns have a status set in the admin portal:
-//   draft   Not public: GET and POST answer 404, as for a missing campaign.
-//           Signed-in admins can still GET it, to preview the poll.
-//   live    Open for votes.
-//   closed  The poll can still be viewed, but POST answers 403 campaign_closed.
-import { getDatabase } from "@netlify/database";
-import type { Config } from "@netlify/functions";
-import { currentViewer } from "../lib/access.mts";
+import type { Config, Context } from "@netlify/functions";
+import {
+	type CampaignStatus,
+	type Participation,
+	campaignAccess,
+	canManageCampaign,
+	currentViewer,
+	errorResponse,
+	json,
+	parseId,
+	pgErrorCode,
+	rows,
+	sql,
+} from "../lib/access.mts";
+import { inviteDigest } from "../lib/poll-invites.mts";
+import { IdentityUnavailable } from "../lib/identity-session.mts";
 
-const MAX_USER_ID_LENGTH = 200;
+const INVITE_HEADER = "X-Poll-Invite";
+const INVITE_VOTER_PREFIX = "invite:";
 
-// Postgres error codes raised by the constraints on the `votes` table.
-const UNIQUE_VIOLATION = "23505"; // composite primary key (user_id, option_id)
-const FOREIGN_KEY_VIOLATION = "23503"; // option_id does not exist in `options`
-
-type CampaignRow = {
+type BallotRow = {
 	id: number;
 	name: string;
 	metadata: unknown;
-	status: "draft" | "live" | "closed";
+	status: CampaignStatus;
+	participation: Participation;
+	invite_id: string | null;
+	invite_used: boolean;
 };
 
-type OptionRow = {
-	id: number;
-	title: string;
-	metadata: unknown;
-};
+const missing = () => errorResponse(404, "campaign_not_found", "This poll is unavailable. Check the link or contact the organizer.");
+const closed = () => errorResponse(403, "campaign_closed", "Voting in this poll has closed.");
+const used = () => errorResponse(409, "invite_used", "A response has already been recorded for this invitation.");
 
-const noStore = { "Cache-Control": "no-store" };
-
-// getDatabase() opens a new connection pool on every call, so create it once
-// per function instance and reuse it across requests.
-let connection: ReturnType<typeof getDatabase> | undefined;
-function sql() {
-	connection ??= getDatabase();
-	return connection.sql;
+function pickMetadata(value: unknown, keys: readonly string[]): Record<string, unknown> {
+	if (value === null || typeof value !== "object" || Array.isArray(value)) return {};
+	const object = value as Record<string, unknown>;
+	return Object.fromEntries(keys.filter((key) => Object.hasOwn(object, key)).map((key) => [key, object[key]]));
 }
 
-function json(body: unknown, status = 200): Response {
-	return Response.json(body, { status, headers: noStore });
+function campaignMetadata(value: unknown) {
+	const metadata = pickMetadata(value, ["client", "tagline", "accentColor", "logoUrl", "fontFamily", "disclosure", "jurisdiction", "branding"]);
+	metadata.branding = pickMetadata(metadata.branding, ["name", "tagline", "accentColor", "logoUrl", "fontFamily"]);
+	return metadata;
 }
 
-function errorResponse(status: number, error: string, message: string): Response {
-	return json({ error, message }, status);
+function optionMetadata(value: unknown) {
+	const metadata = pickMetadata(value, ["description", "candidate", "policyTags", "branding"]);
+	metadata.branding = pickMetadata(metadata.branding, ["color", "imageUrl", "imageAlt"]);
+	return metadata;
 }
 
-function parseUserId(value: unknown): string | null {
+function browserId(value: unknown): string | null {
 	if (typeof value !== "string") return null;
-	const userId = value.trim();
-	if (userId.length === 0 || userId.length > MAX_USER_ID_LENGTH) return null;
-	return userId;
+	const id = value.trim();
+	return id && id.length <= 200 && !id.startsWith(INVITE_VOTER_PREFIX) ? id : null;
 }
 
-// Parses an id for a Postgres SERIAL/INTEGER column (`campaigns.id`, `options.id`).
-function parseId(value: unknown): number | null {
-	const id = typeof value === "string" && value.trim() !== "" ? Number(value) : value;
-	if (typeof id !== "number" || !Number.isSafeInteger(id) || id < 1 || id > 2_147_483_647) return null;
-	return id;
-}
-
-// The query builder wraps driver errors, so the Postgres error code can be on
-// the error itself or on its `cause`.
-function pgErrorCode(error: unknown): string | undefined {
-	for (let current = error, depth = 0; current && depth < 5; depth++) {
-		if (typeof current !== "object") return undefined;
-		const { code, cause } = current as { code?: unknown; cause?: unknown };
-		if (typeof code === "string") return code;
-		current = cause;
-	}
-	return undefined;
-}
-
-async function getCampaign(campaignId: number): Promise<CampaignRow | undefined> {
-	const [campaign] = (await sql()`
-		SELECT id, name, metadata, status FROM campaigns WHERE id = ${campaignId}
-	`) as CampaignRow[];
+async function ballot(campaignId: number | null, digest: string | null): Promise<BallotRow | undefined> {
+	const [campaign] = await rows<BallotRow>(sql()`
+		SELECT c.id, c.name, c.metadata, c.status, c.participation,
+			i.id AS invite_id, i.used_at IS NOT NULL AS invite_used
+		FROM campaigns c
+		LEFT JOIN poll_invites i ON i.campaign_id = c.id AND i.revision = c.invite_revision AND i.digest = ${digest}::text
+		WHERE c.id = ${campaignId}::int OR (${campaignId}::int IS NULL AND c.civic_sample)
+	`);
 	return campaign;
 }
 
-// Options are always listed in the order set by the admin (position, then
-// id), never by popularity, so the order itself doesn't hint at which option
-// is ahead.
-async function getOptions(campaignId: number): Promise<OptionRow[]> {
-	return (await sql()`
-		SELECT o.id, o.title, o.metadata
-		FROM options o
-		WHERE o.campaign_id = ${campaignId}
-		ORDER BY o.position, o.id
-	`) as OptionRow[];
+async function canPreview(context: Context, campaignId: number): Promise<boolean> {
+	const viewer = await currentViewer(context, { verifyAdmin: true });
+	return viewer !== null && canManageCampaign((await campaignAccess(viewer, campaignId))?.access);
 }
 
-/** Whether the request comes from a signed-in admin (for draft previews). */
-async function isAdmin(): Promise<boolean> {
-	try {
-		return (await currentViewer({ verifyAdmin: true }))?.isAdmin ?? false;
-	} catch {
-		return false;
+async function handleGet(req: Request, context: Context): Promise<Response> {
+	const { searchParams } = new URL(req.url);
+	const sample = searchParams.get("sample") === "civic";
+	const campaignId = parseId(searchParams.get("campaignId"));
+	if (!sample && campaignId === null) {
+		return errorResponse(400, "invalid_campaign_id", "Enter a valid poll ID.");
 	}
-}
+	const code = req.headers.get(INVITE_HEADER);
+	const digest = await inviteDigest(code);
+	if (code !== null && digest === null) return missing();
+	const campaign = await ballot(sample ? null : campaignId, digest);
+	if (!campaign) return missing();
 
-const CAMPAIGN_ID_MESSAGE = "campaignId is required and must be a positive integer.";
+	const isPublic = campaign.status !== "draft" && campaign.participation === "public" && code === null;
+	const hasInvite = campaign.status !== "draft" && campaign.participation === "invite" && campaign.invite_id !== null;
+	const preview = !isPublic && !hasInvite;
+	if (preview && (code !== null || sample || !(await canPreview(context, campaign.id)))) return missing();
 
-async function handleGet(req: Request): Promise<Response> {
-	const url = new URL(req.url);
-	const campaignId = parseId(url.searchParams.get("campaignId"));
-	if (campaignId === null) {
-		return errorResponse(400, "invalid_campaign_id", CAMPAIGN_ID_MESSAGE);
-	}
-	const rawUserId = url.searchParams.get("userId");
-	const userId = rawUserId === null ? null : parseUserId(rawUserId);
-	if (rawUserId !== null && userId === null) {
-		return errorResponse(
-			400,
-			"invalid_user_id",
-			`userId must be a non-empty string of at most ${MAX_USER_ID_LENGTH} characters.`,
-		);
-	}
-
-	const campaign = await getCampaign(campaignId);
-	if (!campaign || (campaign.status === "draft" && !(await isAdmin()))) {
-		return errorResponse(404, "campaign_not_found", `Campaign ${campaignId} does not exist.`);
-	}
-	const options = await getOptions(campaignId);
-
-	let votedOptionIds: number[] | undefined;
-	if (userId !== null) {
-		const rows = (await sql()`
-			SELECT v.option_id
-			FROM votes v
-			JOIN options o ON o.id = v.option_id
-			WHERE v.user_id = ${userId} AND o.campaign_id = ${campaignId}
-			ORDER BY v.option_id
-		`) as { option_id: number }[];
-		votedOptionIds = rows.map((row) => row.option_id);
-	}
-
+	const userId = isPublic ? browserId(searchParams.get("userId")) : null;
+	const [options, votes] = await Promise.all([
+		rows<{ id: number; title: string; metadata: unknown }>(sql()`
+			SELECT id, title, metadata FROM options WHERE campaign_id = ${campaign.id} ORDER BY position, id
+		`),
+		userId === null ? [] : rows<{ option_id: number }>(sql()`
+			SELECT v.option_id FROM votes v JOIN options o ON o.id = v.option_id
+			WHERE v.user_id = ${userId} AND o.campaign_id = ${campaign.id} ORDER BY v.option_id
+		`),
+	]);
 	return json({
-		campaign,
-		options,
-		...(votedOptionIds ? { userId, votedOptionIds } : {}),
+		campaign: {
+			id: campaign.id,
+			name: campaign.name,
+			metadata: campaignMetadata(campaign.metadata),
+			status: campaign.status,
+			participation: campaign.participation,
+		},
+		options: options.map((option) => ({ ...option, metadata: optionMetadata(option.metadata) })),
+		preview,
+		inviteUsed: hasInvite && campaign.invite_used,
+		votedOptionIds: votes.map((vote) => vote.option_id),
 		generatedAt: new Date().toISOString(),
 	});
 }
@@ -170,80 +124,69 @@ async function handlePost(req: Request): Promise<Response> {
 		return errorResponse(400, "invalid_json", "Request body must be JSON.");
 	}
 	if (typeof body !== "object" || body === null || Array.isArray(body)) {
-		return errorResponse(400, "invalid_body", 'Expected a JSON object: { "campaignId": 1, "userId": "...", "optionId": 1 }.');
+		return errorResponse(400, "invalid_body", "Expected a JSON object.");
 	}
+	const payload = body as Record<string, unknown>;
+	const campaignId = parseId(payload.campaignId);
+	const optionId = parseId(payload.optionId);
+	if (campaignId === null || optionId === null) return errorResponse(400, "invalid_id", "Choose a valid poll and response.");
+	const code = req.headers.get(INVITE_HEADER);
+	const digest = await inviteDigest(code);
+	if (code !== null && digest === null) return missing();
+	const userId = browserId(payload.userId);
+	if (digest === null && userId === null) return errorResponse(400, "invalid_user_id", "A browser voter ID is required.");
 
-	const { campaignId: rawCampaignId, userId: rawUserId, optionId: rawOptionId } = body as Record<string, unknown>;
-	const campaignId = parseId(rawCampaignId);
-	if (campaignId === null) {
-		return errorResponse(400, "invalid_campaign_id", CAMPAIGN_ID_MESSAGE);
-	}
-	const userId = parseUserId(rawUserId);
-	if (userId === null) {
-		return errorResponse(
-			400,
-			"invalid_user_id",
-			`userId is required and must be a non-empty string of at most ${MAX_USER_ID_LENGTH} characters.`,
-		);
-	}
-	const optionId = parseId(rawOptionId);
-	if (optionId === null) {
-		return errorResponse(400, "invalid_option_id", "optionId is required and must be a positive integer.");
-	}
-
-	const optionNotFound = () =>
-		errorResponse(404, "option_not_found", `Option ${optionId} does not exist in campaign ${campaignId}.`);
-
-	// The INSERT only produces a row when the option belongs to the requested
-	// campaign and that campaign is live, so a vote can never land on another
-	// client's option, or in a draft or closed poll.
 	let inserted: unknown[];
 	try {
-		inserted = (await sql()`
+		inserted = digest === null ? await rows(sql()`
 			INSERT INTO votes (user_id, option_id)
-			SELECT ${userId}, o.id FROM options o
-			JOIN campaigns c ON c.id = o.campaign_id
-			WHERE o.id = ${optionId} AND o.campaign_id = ${campaignId} AND c.status = 'live'
+			SELECT ${userId}, o.id FROM options o JOIN campaigns c ON c.id = o.campaign_id
+			WHERE o.id = ${optionId} AND c.id = ${campaignId} AND c.status = 'live' AND c.participation = 'public'
+			FOR SHARE OF c
 			RETURNING option_id
-		`) as unknown[];
+		`) : await rows(sql()`
+			WITH eligible AS (
+				SELECT c.id, c.invite_revision FROM campaigns c JOIN options o ON o.campaign_id = c.id
+				WHERE o.id = ${optionId} AND c.id = ${campaignId} AND c.status = 'live' AND c.participation = 'invite'
+				FOR SHARE OF c
+			), claim AS (
+				UPDATE poll_invites i SET used_at = CURRENT_TIMESTAMP FROM eligible
+				WHERE i.campaign_id = eligible.id AND i.revision = eligible.invite_revision
+					AND i.digest = ${digest} AND i.used_at IS NULL
+				RETURNING i.id
+			)
+			INSERT INTO votes (user_id, option_id)
+			SELECT ${INVITE_VOTER_PREFIX}::text || id::text, ${optionId} FROM claim
+			RETURNING option_id
+		`);
 	} catch (error) {
-		const code = pgErrorCode(error);
-		if (code === UNIQUE_VIOLATION) {
-			return errorResponse(409, "already_voted", `User has already voted for option ${optionId}.`);
-		}
-		// The option was deleted between the lookup and the insert.
-		if (code === FOREIGN_KEY_VIOLATION) return optionNotFound();
-		throw error;
+		const pgCode = pgErrorCode(error);
+		if (pgCode === "23505" && digest === null) return errorResponse(409, "already_voted", "That response was already recorded.");
+		if (pgCode !== "23503") throw error;
+		inserted = [];
 	}
-	if (inserted.length === 0) {
-		const campaign = await getCampaign(campaignId);
-		if (!campaign || campaign.status === "draft") {
-			return errorResponse(404, "campaign_not_found", `Campaign ${campaignId} does not exist.`);
-		}
-		if (campaign.status === "closed") {
-			return errorResponse(403, "campaign_closed", "Voting in this poll has closed.");
-		}
-		return optionNotFound();
-	}
+	if (inserted.length > 0) return json({ vote: { campaignId, optionId } }, 201);
 
-	// Only the vote itself is echoed back: no count for the option.
-	return json({ vote: { campaignId, userId, optionId } }, 201);
+	const campaign = await ballot(campaignId, digest);
+	if (!campaign || campaign.status === "draft") return missing();
+	if (digest === null ? campaign.participation !== "public" : campaign.participation !== "invite" || !campaign.invite_id) {
+		return missing();
+	}
+	if (campaign.status === "closed") return closed();
+	if (campaign.invite_used) return used();
+	return errorResponse(404, "option_not_found", "That response is no longer available for this poll.");
 }
 
-export default async (req: Request): Promise<Response> => {
+export default async (req: Request, context: Context): Promise<Response> => {
 	try {
-		if (req.method === "GET") return await handleGet(req);
+		if (req.method === "GET") return await handleGet(req, context);
 		if (req.method === "POST") return await handlePost(req);
-		return new Response(JSON.stringify({ error: "method_not_allowed", message: "Use GET or POST." }), {
-			status: 405,
-			headers: { ...noStore, "Content-Type": "application/json", Allow: "GET, POST" },
-		});
+		return json({ error: "method_not_allowed", message: "Use GET or POST." }, 405, { Allow: "GET, POST" });
 	} catch (error) {
+		if (error instanceof IdentityUnavailable) return errorResponse(503, "identity_unavailable", error.message);
 		console.error("votes API error", error);
-		return errorResponse(500, "internal_error", "Something went wrong while processing votes.");
+		return errorResponse(500, "internal_error", "Something went wrong while processing responses.");
 	}
 };
 
-export const config: Config = {
-	path: "/api/votes",
-};
+export const config: Config = { path: "/api/votes" };
