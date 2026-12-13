@@ -204,6 +204,7 @@ function Members({
 											>
 												<option value="viewer">{ACCESS_LABELS.viewer}</option>
 												<option value="analyst">{ACCESS_LABELS.analyst}</option>
+												<option value="manager">{ACCESS_LABELS.manager}</option>
 											</select>
 										</td>
 										<td className="ad-cell-actions">
@@ -286,6 +287,7 @@ function Members({
 						<select className="ad-select" value={access} onChange={(event) => setAccess(event.target.value as MemberAccess)}>
 							<option value="viewer">{ACCESS_LABELS.viewer}: {ACCESS_HELP.viewer.toLowerCase()}</option>
 							<option value="analyst">{ACCESS_LABELS.analyst}: {ACCESS_HELP.analyst.toLowerCase()}</option>
+							<option value="manager">{ACCESS_LABELS.manager}: {ACCESS_HELP.manager.toLowerCase()}</option>
 						</select>
 					</label>
 				</div>

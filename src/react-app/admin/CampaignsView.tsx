@@ -18,7 +18,7 @@ const FILTERS: { value: CampaignStatus | "all"; label: string }[] = [
 	{ value: "closed", label: "Closed" },
 ];
 
-export default function CampaignsView({ onExpired }: { onExpired: () => void }) {
+export default function CampaignsView({ onExpired, isAdmin }: { onExpired: () => void; isAdmin: boolean }) {
 	const fetcher = useCallback((signal: AbortSignal) => fetchAdminCampaigns(signal), []);
 	const { state, reload } = useLoad(fetcher, onExpired);
 	const [filter, setFilter] = useState<CampaignStatus | "all">("all");
@@ -56,9 +56,9 @@ export default function CampaignsView({ onExpired }: { onExpired: () => void }) 
 		<div>
 			<header className="db-head">
 				<div>
-					<p className="db-kicker">Admin portal</p>
+					<p className="db-kicker">{isAdmin ? "Platform administration" : "Client workspace"}</p>
 					<h1 className="db-title">Campaigns</h1>
-					<p className="db-sub">Every client's polls. Drafts aren't public until you set them live.</p>
+					<p className="db-sub">{isAdmin ? "Polls across all client workspaces." : "Create and distribute polls for the clients you manage."} Results stay private even when a poll is public.</p>
 				</div>
 				<Link href={adminPaths.newCampaign()} className="db-button ad-link-button">
 					New campaign
@@ -119,7 +119,7 @@ export default function CampaignsView({ onExpired }: { onExpired: () => void }) 
 									</th>
 									<td>
 										{campaign.client ? (
-											<Link href={adminPaths.client(campaign.client.id)}>{campaign.client.name}</Link>
+											isAdmin ? <Link href={adminPaths.client(campaign.client.id)}>{campaign.client.name}</Link> : campaign.client.name
 										) : (
 											<span className="ad-state is-missing">Unassigned</span>
 										)}

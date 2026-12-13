@@ -1,6 +1,6 @@
 // The admin portal at /dashboard/admin: onboard clients, manage who can see
-// what, and create and configure each client's polling campaigns. Only
-// rendered for sessions with the admin role; the admin API enforces it too.
+// what, and create and configure polling campaigns. The API scopes campaign
+// managers to their own clients and reserves account administration for admins.
 import type { ReactNode } from "react";
 import { type AdminPage, Link, adminPaths } from "../router";
 import { ErrorBlock } from "../dashboard/common";
@@ -15,6 +15,7 @@ import "./admin.css";
 export interface AdminPortalProps {
 	page: AdminPage;
 	onExpired: () => void;
+	isAdmin: boolean;
 }
 
 type Tab = "clients" | "campaigns" | "people";
@@ -41,8 +42,15 @@ const TABS: { tab: Tab; label: string; href: string }[] = [
 	{ tab: "people", label: "People & access", href: adminPaths.people() },
 ];
 
-export default function AdminPortal({ page, onExpired }: AdminPortalProps) {
+export default function AdminPortal({ page, onExpired, isAdmin }: AdminPortalProps) {
 	const active = tabOf(page);
+	if (!isAdmin && active !== "campaigns") {
+		return (
+			<ErrorBlock title="Platform administration requires administrator access">
+				<Link href={adminPaths.campaigns()}>Go to campaign management</Link>.
+			</ErrorBlock>
+		);
+	}
 	let body: ReactNode;
 	switch (page.view) {
 		case "clients":
@@ -52,13 +60,13 @@ export default function AdminPortal({ page, onExpired }: AdminPortalProps) {
 			body = <ClientDetailView key={page.clientId} clientId={page.clientId} onExpired={onExpired} />;
 			break;
 		case "campaigns":
-			body = <CampaignsView onExpired={onExpired} />;
+			body = <CampaignsView onExpired={onExpired} isAdmin={isAdmin} />;
 			break;
 		case "new-campaign":
-			body = <NewCampaignView initialClientId={page.clientId} onExpired={onExpired} />;
+			body = <NewCampaignView initialClientId={page.clientId} onExpired={onExpired} isAdmin={isAdmin} />;
 			break;
 		case "campaign":
-			body = <CampaignEditor key={page.campaignId} campaignId={page.campaignId} onExpired={onExpired} />;
+			body = <CampaignEditor key={page.campaignId} campaignId={page.campaignId} onExpired={onExpired} isAdmin={isAdmin} />;
 			break;
 		case "people":
 			body = <PeopleView onExpired={onExpired} />;
@@ -73,8 +81,9 @@ export default function AdminPortal({ page, onExpired }: AdminPortalProps) {
 
 	return (
 		<div className="ad-portal">
-			<nav className="ad-tabs" aria-label="Admin portal">
-				{TABS.map(({ tab, label, href }) => (
+			<nav className="ad-tabs" aria-label="Campaign workspace">
+				{!isAdmin && <Link className="ad-tab" href="/dashboard">Results</Link>}
+				{TABS.filter(({ tab }) => isAdmin || tab === "campaigns").map(({ tab, label, href }) => (
 					<Link
 						key={tab}
 						href={href}

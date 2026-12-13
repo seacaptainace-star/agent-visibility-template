@@ -26,12 +26,14 @@ import {
 	currentViewer,
 	errorResponse,
 	json,
+	managedClientIds,
 	parseId,
 	privateNoStore,
 	rows,
 	sql,
 	toIso,
 } from "../lib/access.mts";
+import { IdentityUnavailable } from "../lib/identity-session.mts";
 
 // Number of days (including today, in UTC) covered by the votes-per-day series.
 const DAILY_WINDOW_DAYS = 14;
@@ -106,9 +108,10 @@ function summary(row: CampaignSummaryRow, viewer: Viewer) {
 }
 
 async function handleList(viewer: Viewer): Promise<Response> {
-	const list = await listCampaigns(viewer);
+	const [list, clientIds] = await Promise.all([listCampaigns(viewer), managedClientIds(viewer)]);
 	return json({
 		viewer,
+		canManage: clientIds === null || clientIds.length > 0,
 		campaigns: list.map((row) => summary(row, viewer)),
 		generatedAt: new Date().toISOString(),
 	});
@@ -205,6 +208,7 @@ async function handleDetail(viewer: Viewer, campaignId: number): Promise<Respons
 			name: campaign.name,
 			metadata: campaign.metadata ?? {},
 			status: campaign.status,
+			participation: campaign.participation,
 			client: clientRef(campaign.client_id, campaign.client_name),
 		},
 		totals: {
@@ -297,7 +301,7 @@ export default async (req: Request, context: Context): Promise<Response> => {
 		});
 	}
 	try {
-		const viewer = await currentViewer({ verifyAdmin: true });
+		const viewer = await currentViewer(context, { verifyAdmin: true });
 		if (!viewer) {
 			return errorResponse(401, "unauthorized", "Log in to see campaign results.");
 		}
@@ -311,6 +315,7 @@ export default async (req: Request, context: Context): Promise<Response> => {
 		const isExport = new URL(req.url).pathname.replace(/\/+$/, "").endsWith("/export");
 		return isExport ? await handleExport(viewer, campaignId) : await handleDetail(viewer, campaignId);
 	} catch (error) {
+		if (error instanceof IdentityUnavailable) return errorResponse(503, "identity_unavailable", error.message);
 		console.error("dashboard API error", error);
 		return errorResponse(500, "internal_error", "Something went wrong while loading the results.");
 	}

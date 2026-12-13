@@ -2,9 +2,9 @@
 // app needs (path matching, canonical URLs, history navigation and links)
 // without a routing dependency.
 //
-//   /                  Surface explorer (App). Unknown paths fall back here.
+//   /                  Civic Field home. Unknown paths fall back here.
 //   /vote/<id>         The poll for campaign <id>: the canonical, shareable URL.
-//   /vote              Redirects (in the browser) to /vote/<DEFAULT_CAMPAIGN_ID>.
+//   /vote              Opens the sample civic poll.
 //   /vote?campaignId=<id>   Older link format, redirected to /vote/<id>.
 //   /dashboard         Client dashboard: the signed-in client's campaigns.
 //   /dashboard/<id>    Full results for campaign <id> (login required).
@@ -26,13 +26,11 @@ import {
 	useSyncExternalStore,
 } from "react";
 
-/** The campaign seeded by the demo migration, opened by a bare /vote. */
-export const DEFAULT_CAMPAIGN_ID = 1;
-
 const MAX_ID = 2_147_483_647; // Postgres INTEGER, the type of campaigns.id
 
 export type Route =
 	| { name: "home" }
+	| { name: "poll-sample" }
 	| { name: "poll"; campaignId: number }
 	| { name: "poll-invalid"; raw: string }
 	| { name: "dashboard" }
@@ -143,7 +141,7 @@ export function matchRoute(pathname: string, search: string): Route {
 	const raw = rest
 		? decode(rest)
 		: (new URLSearchParams(search).get("campaignId") ?? "");
-	if (raw === "") return { name: "poll", campaignId: DEFAULT_CAMPAIGN_ID };
+	if (raw === "") return { name: "poll-sample" };
 	const campaignId = parseCampaignId(raw);
 	return campaignId === null
 		? { name: "poll-invalid", raw }
@@ -171,15 +169,17 @@ const NAVIGATE_EVENT = "app:navigate";
 
 function subscribe(onChange: () => void): () => void {
 	window.addEventListener("popstate", onChange);
+	window.addEventListener("hashchange", onChange);
 	window.addEventListener(NAVIGATE_EVENT, onChange);
 	return () => {
 		window.removeEventListener("popstate", onChange);
+		window.removeEventListener("hashchange", onChange);
 		window.removeEventListener(NAVIGATE_EVENT, onChange);
 	};
 }
 
 function snapshot(): string {
-	return `${window.location.pathname}${window.location.search}`;
+	return `${window.location.pathname}${window.location.search}${window.location.hash}`;
 }
 
 export function navigate(to: string, { replace = false } = {}): void {
@@ -189,7 +189,7 @@ export function navigate(to: string, { replace = false } = {}): void {
 		return;
 	}
 	const next = `${url.pathname}${url.search}${url.hash}`;
-	const current = `${snapshot()}${window.location.hash}`;
+	const current = snapshot();
 	if (next !== current) {
 		window.history[replace ? "replaceState" : "pushState"](null, "", next);
 	}
@@ -211,7 +211,7 @@ export function useRoute(): Route {
 		const canonical = canonicalUrl(route, window.location);
 		if (
 			canonical &&
-			canonical !== `${snapshot()}${window.location.hash}`
+			canonical !== snapshot()
 		) {
 			navigate(canonical, { replace: true });
 		}

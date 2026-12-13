@@ -1,6 +1,6 @@
 // Pieces shared by the client dashboard and the admin portal.
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
-import { type CampaignStatus, DashboardApiError } from "./api";
+import { type CampaignStatus, DashboardApiError, isSessionExpired } from "./api";
 
 export function ErrorBlock({
 	title,
@@ -99,7 +99,7 @@ export function useLoad<T>(
 			setState({ status: "ready", data, refreshing: false, error: null });
 		} catch (error) {
 			if (current.signal.aborted) return;
-			if (error instanceof DashboardApiError && error.status === 401) {
+			if (isSessionExpired(error)) {
 				onExpiredRef.current();
 				return;
 			}

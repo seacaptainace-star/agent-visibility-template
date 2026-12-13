@@ -1,7 +1,7 @@
 /* Client dashboard. Shares the poll's editorial palette (paper, ink, Fraunces
    headings, Plex Mono labels) but sets every figure in the system sans.
    Charts use one fixed series colour, validated against both surfaces
-   (light #b04a24 on #fbf9f4, dark #e0805a on #16120e, >= 3:1), never the
+   (light #246355 on #fbf9f4, dark #91c8ad on #16120e), never the
    campaign's branding. */
 
 .db-page {
@@ -11,8 +11,8 @@
 	--db-grid: rgba(35, 29, 23, 0.09);
 	--db-paper: #fbf9f4;
 	--db-card: #ffffff;
-	--db-series: #b04a24;
-	--db-track: rgba(176, 74, 36, 0.12);
+	--db-series: #246355;
+	--db-track: rgba(36, 99, 85, 0.12);
 	--db-danger: #a1283a;
 	--db-success: #2f6b45;
 	--db-display: "Fraunces", Georgia, serif;
@@ -886,8 +886,8 @@
 		--db-grid: rgba(239, 233, 225, 0.08);
 		--db-paper: #16120e;
 		--db-card: #1e1914;
-		--db-series: #e0805a;
-		--db-track: rgba(224, 128, 90, 0.14);
+		--db-series: #91c8ad;
+		--db-track: rgba(145, 200, 173, 0.14);
 		--db-danger: #f19aa6;
 		--db-success: #7cc495;
 	}

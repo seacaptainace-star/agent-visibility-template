@@ -1,6 +1,6 @@
 // Small building blocks shared by the admin portal's pages.
 import { type ReactNode, useCallback, useRef, useState } from "react";
-import { DashboardApiError } from "../dashboard/api";
+import { isSessionExpired } from "../dashboard/api";
 
 export type Notice = { tone: "error" | "success" | "info"; text: string };
 
@@ -38,7 +38,7 @@ export function useAction(onExpired: () => void) {
 				if (success) setNotice({ tone: "success", text: success });
 				return result;
 			} catch (error) {
-				if (error instanceof DashboardApiError && error.status === 401) {
+				if (isSessionExpired(error)) {
 					onExpiredRef.current();
 				} else {
 					setNotice({
@@ -97,9 +97,11 @@ export function formatDate(iso: string | null): string {
 export const ACCESS_LABELS = {
 	viewer: "Viewer",
 	analyst: "Analyst",
+	manager: "Campaign manager",
 } as const;
 
 export const ACCESS_HELP = {
 	viewer: "Results, charts and the results CSV",
 	analyst: "Everything a viewer sees, plus the vote-level export",
+	manager: "Create and manage polls, control participation, and export responses",
 } as const;

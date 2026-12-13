@@ -1,23 +1,23 @@
-// Admin portal API, for users with the Netlify Identity `admin` role only.
+// Campaign workspace API for managers and platform administrators.
 // Every request re-checks the role against the Identity admin API, so a
 // demoted or deleted admin loses access at once. Requests that change data
 // must come from this site (Origin check) and send JSON, which blocks
 // cross-site form posts riding on the session cookie.
 //
-// Clients (the PR firm's paying customers) and who can see them:
-//   GET    /api/admin/clients                          Every client, with counts
+// Client workspaces and who can see them:
+//   GET    /api/admin/clients                          All clients for admins; managed clients for managers
 //   POST   /api/admin/clients                          { name, contactEmail?, notes? }
 //   GET    /api/admin/clients/<id>                     A client, its campaigns and its members
 //   PATCH  /api/admin/clients/<id>                     { name?, contactEmail?, notes? }
 //   DELETE /api/admin/clients/<id>                     Only once it has no campaigns
-//   PUT    /api/admin/clients/<id>/members/<userId>    { access: "viewer" | "analyst" }
+//   PUT    /api/admin/clients/<id>/members/<userId>    { access: "viewer" | "analyst" | "manager" }
 //   DELETE /api/admin/clients/<id>/members/<userId>
 //
 // Campaigns and their options:
-//   GET    /api/admin/campaigns                        Every campaign
-//   POST   /api/admin/campaigns                        { clientId, name, status?, metadata?, options?: [{ title, metadata? }] }
+//   GET    /api/admin/campaigns                        Campaigns the requester may manage
+//   POST   /api/admin/campaigns                        { clientId, name, status?, participation?, metadata?, options? }
 //   GET    /api/admin/campaigns/<id>                   A campaign with its options and vote counts
-//   PATCH  /api/admin/campaigns/<id>                   { name?, clientId?, status?, metadata? }
+//   PATCH  /api/admin/campaigns/<id>                   { name?, status?, participation?, metadata? }
 //   DELETE /api/admin/campaigns/<id>                   Deletes its options and votes too
 //   POST   /api/admin/campaigns/<id>/duplicate         Copy as a new draft (options, no votes)
 //   POST   /api/admin/campaigns/<id>/reset-votes       Delete every vote in the campaign
@@ -33,17 +33,21 @@
 //   DELETE /api/admin/users/<userId>                   Deletes the account and its client access
 //   POST   /api/admin/users/<userId>/resend-invite     For invites that haven't been accepted
 import { type User, admin, getIdentityConfig } from "@netlify/identity";
-import type { Config } from "@netlify/functions";
+import type { Config, Context } from "@netlify/functions";
 import {
 	ACCESS_LEVELS,
 	ADMIN_ROLE,
 	type AccessLevel,
 	CAMPAIGN_STATUSES,
 	type CampaignStatus,
+	type Participation,
 	type Viewer,
+	campaignAccess,
+	canManageCampaign,
 	currentViewer,
 	errorResponse,
 	json,
+	managedClientIds,
 	parseId,
 	pgErrorCode,
 	rolesOf,
@@ -51,6 +55,8 @@ import {
 	sql,
 	toIso,
 } from "../lib/access.mts";
+import { makePollInvite } from "../lib/poll-invites.mts";
+import { IdentityUnavailable } from "../lib/identity-session.mts";
 
 const MAX_NAME = 200;
 const MAX_TITLE = 300;
@@ -134,6 +140,11 @@ function status(value: unknown): CampaignStatus {
 		return value as CampaignStatus;
 	}
 	throw new HttpError(400, "invalid_status", `Status must be one of: ${CAMPAIGN_STATUSES.join(", ")}.`);
+}
+
+function participation(value: unknown): Participation {
+	if (value === "public" || value === "invite") return value;
+	throw new HttpError(400, "invalid_participation", "Choose public links or invitation-only participation.");
 }
 
 function access(value: unknown): AccessLevel {
@@ -416,7 +427,7 @@ async function createClient(body: Body): Promise<Response> {
 async function getClient(clientId: number): Promise<Response> {
 	const row = await getClientRow(clientId);
 	const [campaigns, members, users] = await Promise.all([
-		campaignSummaries(clientId),
+		campaignSummaries([clientId]),
 		rows<MembershipRow>(sql()`
 			SELECT m.client_id, '' AS client_name, m.user_id, m.access, m.created_at
 			FROM client_members m WHERE m.client_id = ${clientId}
@@ -523,36 +534,24 @@ type SummaryRow = {
 	last_vote_at: unknown;
 };
 
-async function campaignSummaries(clientId?: number) {
-	const list =
-		clientId === undefined
-			? await rows<SummaryRow>(sql()`
-				SELECT c.id, c.name, c.status, c.metadata, c.client_id, cl.name AS client_name, c.created_at,
-					(SELECT COUNT(*)::int FROM options oc WHERE oc.campaign_id = c.id) AS options,
-					COUNT(v.user_id)::int AS total_votes,
-					COUNT(DISTINCT v.user_id)::int AS unique_voters,
-					MAX(v.created_at) AS last_vote_at
-				FROM campaigns c
-				LEFT JOIN clients cl ON cl.id = c.client_id
-				LEFT JOIN options o ON o.campaign_id = c.id
-				LEFT JOIN votes v ON v.option_id = o.id
-				GROUP BY c.id, cl.name
-				ORDER BY c.id DESC
-			`)
-			: await rows<SummaryRow>(sql()`
-				SELECT c.id, c.name, c.status, c.metadata, c.client_id, cl.name AS client_name, c.created_at,
-					(SELECT COUNT(*)::int FROM options oc WHERE oc.campaign_id = c.id) AS options,
-					COUNT(v.user_id)::int AS total_votes,
-					COUNT(DISTINCT v.user_id)::int AS unique_voters,
-					MAX(v.created_at) AS last_vote_at
-				FROM campaigns c
-				LEFT JOIN clients cl ON cl.id = c.client_id
-				LEFT JOIN options o ON o.campaign_id = c.id
-				LEFT JOIN votes v ON v.option_id = o.id
-				WHERE c.client_id = ${clientId}
-				GROUP BY c.id, cl.name
-				ORDER BY c.id DESC
-			`);
+async function campaignSummaries(clientIds: number[] | null = null) {
+	const scope = clientIds === null ? null : JSON.stringify(clientIds);
+	const list = await rows<SummaryRow>(sql()`
+		SELECT c.id, c.name, c.status, c.metadata, c.client_id, cl.name AS client_name, c.created_at,
+			(SELECT COUNT(*)::int FROM options oc WHERE oc.campaign_id = c.id) AS options,
+			COUNT(v.user_id)::int AS total_votes,
+			COUNT(DISTINCT v.user_id)::int AS unique_voters,
+			MAX(v.created_at) AS last_vote_at
+		FROM campaigns c
+		LEFT JOIN clients cl ON cl.id = c.client_id
+		LEFT JOIN options o ON o.campaign_id = c.id
+		LEFT JOIN votes v ON v.option_id = o.id
+		WHERE ${scope}::jsonb IS NULL OR c.client_id IN (
+			SELECT value::int FROM jsonb_array_elements_text(${scope}::jsonb)
+		)
+		GROUP BY c.id, cl.name
+		ORDER BY c.id DESC
+	`);
 	return list.map((row) => ({
 		id: row.id,
 		name: row.name,
@@ -577,17 +576,18 @@ async function getCampaign(campaignId: number): Promise<Response> {
 		id: number;
 		name: string;
 		status: CampaignStatus;
+		participation: Participation;
 		metadata: unknown;
 		client_id: number | null;
 		client_name: string | null;
 		created_at: unknown;
 	}>(sql()`
-		SELECT c.id, c.name, c.status, c.metadata, c.client_id, cl.name AS client_name, c.created_at
+		SELECT c.id, c.name, c.status, c.participation, c.metadata, c.client_id, cl.name AS client_name, c.created_at
 		FROM campaigns c LEFT JOIN clients cl ON cl.id = c.client_id
 		WHERE c.id = ${campaignId}
 	`);
 	if (!campaign) throw notFound("campaign");
-	const [options, clients] = await Promise.all([
+	const [options, [invites]] = await Promise.all([
 		rows<{ id: number; title: string; metadata: unknown; position: number; votes: number }>(sql()`
 			SELECT o.id, o.title, o.metadata, o.position, COUNT(v.user_id)::int AS votes
 			FROM options o LEFT JOIN votes v ON v.option_id = o.id
@@ -595,28 +595,26 @@ async function getCampaign(campaignId: number): Promise<Response> {
 			GROUP BY o.id
 			ORDER BY o.position, o.id
 		`),
-		rows<{ id: number; name: string }>(sql()`SELECT id, name FROM clients ORDER BY name`),
+		rows<{ unused: number; used: number }>(sql()`
+			SELECT COUNT(*) FILTER (WHERE i.used_at IS NULL AND i.revision = c.invite_revision)::int AS unused,
+				COUNT(*) FILTER (WHERE i.used_at IS NOT NULL)::int AS used
+			FROM poll_invites i JOIN campaigns c ON c.id = i.campaign_id WHERE i.campaign_id = ${campaignId}
+		`),
 	]);
 	return json({
 		campaign: {
 			id: campaign.id,
 			name: campaign.name,
 			status: campaign.status,
+			participation: campaign.participation,
 			metadata: campaign.metadata ?? {},
 			client: campaign.client_id === null ? null : { id: campaign.client_id, name: campaign.client_name ?? "" },
 			createdAt: toIso(campaign.created_at),
 		},
 		options: options.map((option) => ({ ...option, metadata: option.metadata ?? {} })),
 		totalVotes: options.reduce((sum, option) => sum + option.votes, 0),
-		clients,
+		invites,
 	});
-}
-
-function clientIdFrom(body: Body, { required }: { required: boolean }): number | undefined {
-	if (body.clientId === undefined && !required) return undefined;
-	const id = parseId(body.clientId);
-	if (id === null) throw new HttpError(400, "invalid_client_id", "Choose a client for this campaign.");
-	return id;
 }
 
 function clientMissing(error: unknown): never {
@@ -626,10 +624,13 @@ function clientMissing(error: unknown): never {
 	throw error;
 }
 
-async function createCampaign(body: Body): Promise<Response> {
-	const clientId = clientIdFrom(body, { required: true })!;
+async function createCampaign(body: Body, clientIds: number[] | null): Promise<Response> {
+	const clientId = parseId(body.clientId);
+	if (clientId === null) throw new HttpError(400, "invalid_client_id", "Choose a client for this campaign.");
+	if (clientIds && !clientIds.includes(clientId)) throw notFound("client");
 	const name = text(body, "name", "Campaign question", MAX_NAME, { required: true })!;
 	const campaignStatus = body.status === undefined ? "draft" : status(body.status);
+	const mode = body.participation === undefined ? "invite" : participation(body.participation);
 	const meta = body.metadata === undefined ? "{}" : metadata(body.metadata, "Campaign settings");
 	const rawOptions = body.options === undefined ? [] : body.options;
 	if (!Array.isArray(rawOptions) || rawOptions.length > MAX_OPTIONS) {
@@ -647,8 +648,8 @@ async function createCampaign(body: Body): Promise<Response> {
 	const [created] = await rows<{ id: number }>(
 		sql()`
 			WITH new_campaign AS (
-				INSERT INTO campaigns (client_id, name, status, metadata)
-				VALUES (${clientId}, ${name}, ${campaignStatus}, ${meta}::jsonb)
+				INSERT INTO campaigns (client_id, name, status, metadata, participation)
+				VALUES (${clientId}, ${name}, ${campaignStatus}, ${meta}::jsonb, ${mode})
 				RETURNING id
 			), new_options AS (
 				INSERT INTO options (campaign_id, title, metadata, position)
@@ -665,21 +666,21 @@ async function createCampaign(body: Body): Promise<Response> {
 async function updateCampaign(campaignId: number, body: Body): Promise<Response> {
 	await assertCampaign(campaignId);
 	const name = body.name === undefined ? null : text(body, "name", "Campaign question", MAX_NAME, { required: true })!;
-	const clientId = clientIdFrom(body, { required: false }) ?? null;
-	const campaignStatus = body.status === undefined ? null : status(body.status);
-	const meta = body.metadata === undefined ? null : metadata(body.metadata, "Campaign settings");
-	try {
-		await sql()`
-			UPDATE campaigns SET
-				name = COALESCE(${name}::text, name),
-				client_id = COALESCE(${clientId}::int, client_id),
-				status = COALESCE(${campaignStatus}::text, status),
-				metadata = COALESCE(${meta}::jsonb, metadata)
-			WHERE id = ${campaignId}
-		`;
-	} catch (error) {
-		clientMissing(error);
+	if (body.clientId !== undefined) {
+		throw new HttpError(400, "client_is_fixed", "A poll cannot be moved to another client workspace.");
 	}
+	const campaignStatus = body.status === undefined ? null : status(body.status);
+	const mode = body.participation === undefined ? null : participation(body.participation);
+	const meta = body.metadata === undefined ? null : metadata(body.metadata, "Campaign settings");
+	await sql()`
+		UPDATE campaigns SET
+			name = COALESCE(${name}::text, name),
+			status = COALESCE(${campaignStatus}::text, status),
+			metadata = COALESCE(${meta}::jsonb, metadata),
+			invite_revision = invite_revision + CASE WHEN ${mode}::text = 'public' AND participation = 'invite' THEN 1 ELSE 0 END,
+			participation = COALESCE(${mode}::text, participation)
+		WHERE id = ${campaignId}
+	`;
 	return getCampaign(campaignId);
 }
 
@@ -710,6 +711,35 @@ async function duplicateCampaign(campaignId: number, body: Body): Promise<Respon
 		SELECT id FROM copy
 	`);
 	return getCampaign(created.id).then(async (response) => json(await response.json(), 201));
+}
+
+async function createPollInvites(campaignId: number, body: Body): Promise<Response> {
+	const count = parseId(body.count);
+	if (count === null || count > 100) {
+		throw new HttpError(400, "invalid_invite_count", "Generate between 1 and 100 invitation links at a time.");
+	}
+	const invites = await Promise.all(Array.from({ length: count }, makePollInvite));
+	const inserts = invites.map(({ id, digest }) => ({ id, digest }));
+	const inserted = await rows<{ id: string }>(sql()`
+		WITH eligible AS (
+			SELECT id, invite_revision FROM campaigns WHERE id = ${campaignId} AND participation = 'invite' FOR SHARE
+		)
+		INSERT INTO poll_invites (id, campaign_id, revision, digest)
+		SELECT item.id, eligible.id, eligible.invite_revision, item.digest
+		FROM eligible CROSS JOIN jsonb_to_recordset(${JSON.stringify(inserts)}::jsonb) AS item(id uuid, digest text)
+		RETURNING id
+	`);
+	if (inserted.length === 0) {
+		throw new HttpError(409, "not_invite_only", "Switch this poll to invitation-only before generating links.");
+	}
+	return json({ codes: invites.map((invite) => invite.code) }, 201);
+}
+
+async function revokePollInvites(campaignId: number): Promise<Response> {
+	const revoked = await rows<{ id: string }>(sql()`
+		DELETE FROM poll_invites WHERE campaign_id = ${campaignId} AND used_at IS NULL RETURNING id
+	`);
+	return json({ revoked: revoked.length });
 }
 
 async function resetVotes(campaignId: number): Promise<Response> {
@@ -799,6 +829,21 @@ async function route(req: Request, viewer: Viewer): Promise<Response> {
 	const body = () => readBody(req);
 	const [resource, rawId, sub, rawSubId, extra] = parts;
 	const unsupported = () => new HttpError(405, "method_not_allowed", `${method} isn't supported here.`);
+	const clientIds = await managedClientIds(viewer);
+	if (clientIds !== null) {
+		if (clientIds.length === 0) {
+			throw new HttpError(403, "manager_only", "Campaign management requires manager access to a client workspace.");
+		}
+		if (resource === "clients" && rawId === undefined && method === "GET") {
+			const clients = await rows<{ id: number; name: string }>(sql()`
+				SELECT id, name FROM clients
+				WHERE id IN (SELECT value::int FROM jsonb_array_elements_text(${JSON.stringify(clientIds)}::jsonb))
+				ORDER BY name
+			`);
+			return json({ clients, unassignedCampaigns: 0 });
+		}
+		if (resource !== "campaigns") throw new HttpError(403, "admin_only", "Only platform administrators can manage clients and accounts.");
+	}
 
 	if (resource === "clients") {
 		if (rawId === undefined) {
@@ -823,11 +868,14 @@ async function route(req: Request, viewer: Viewer): Promise<Response> {
 
 	if (resource === "campaigns") {
 		if (rawId === undefined) {
-			if (method === "GET") return json({ campaigns: await campaignSummaries() });
-			if (method === "POST") return createCampaign(await body());
+			if (method === "GET") return json({ campaigns: await campaignSummaries(clientIds) });
+			if (method === "POST") return createCampaign(await body(), clientIds);
 			throw unsupported();
 		}
 		const campaignId = idParam(rawId, "campaign");
+		if (clientIds !== null && !canManageCampaign((await campaignAccess(viewer, campaignId))?.access)) {
+			throw notFound("campaign");
+		}
 		if (sub === undefined) {
 			if (method === "GET") return getCampaign(campaignId);
 			if (method === "PATCH") return updateCampaign(campaignId, await body());
@@ -838,6 +886,11 @@ async function route(req: Request, viewer: Viewer): Promise<Response> {
 			return duplicateCampaign(campaignId, await body());
 		}
 		if (sub === "reset-votes" && rawSubId === undefined && method === "POST") return resetVotes(campaignId);
+		if (sub === "invites" && rawSubId === undefined) {
+			if (method === "POST") return createPollInvites(campaignId, await body());
+			if (method === "DELETE") return revokePollInvites(campaignId);
+			throw unsupported();
+		}
 		if (sub === "options" && extra === undefined) {
 			if (rawSubId === undefined) {
 				if (method === "POST") return addOption(campaignId, await body());
@@ -872,15 +925,13 @@ async function route(req: Request, viewer: Viewer): Promise<Response> {
 	throw new HttpError(404, "not_found", "There's no admin API route here.");
 }
 
-export default async (req: Request): Promise<Response> => {
+export default async (req: Request, context: Context): Promise<Response> => {
 	try {
-		const viewer = await currentViewer({ verifyAdmin: true });
-		if (!viewer) return errorResponse(401, "unauthorized", "Log in to use the admin portal.");
-		if (!viewer.isAdmin) {
-			return errorResponse(403, "admin_only", "The admin portal is only for users with the admin role.");
-		}
+		const viewer = await currentViewer(context, { verifyAdmin: true });
+		if (!viewer) return errorResponse(401, "unauthorized", "Log in to manage campaigns.");
 		return await route(req, viewer);
 	} catch (error) {
+		if (error instanceof IdentityUnavailable) return errorResponse(503, "identity_unavailable", error.message);
 		if (error instanceof HttpError) return errorResponse(error.status, error.code, error.message);
 		console.error("admin API error", error);
 		return errorResponse(500, "internal_error", "Something went wrong in the admin API.");

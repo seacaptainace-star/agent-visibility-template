@@ -1,19 +1,21 @@
-import { type FormEvent, useCallback, useEffect, useState } from "react";
+import { type FormEvent, useCallback, useState } from "react";
 import type { CampaignStatus } from "../dashboard/api";
 import { ErrorBlock, PageSkeleton, useLoad } from "../dashboard/common";
 import { Link, adminPaths, navigate } from "../router";
 import { safeColor } from "../voting/metadata";
-import { createCampaign, fetchClients } from "./api";
+import { type Participation, createCampaign, fetchClients } from "./api";
 import { NoticeLine, useAction } from "./ui";
 
-const DEFAULT_ACCENT = "#c2552d";
+const DEFAULT_ACCENT = "#246355";
 
 export default function NewCampaignView({
 	initialClientId,
 	onExpired,
+	isAdmin,
 }: {
 	initialClientId: number | null;
 	onExpired: () => void;
+	isAdmin: boolean;
 }) {
 	const fetcher = useCallback((signal: AbortSignal) => fetchClients(signal), []);
 	const { state, reload } = useLoad(fetcher, onExpired);
@@ -21,17 +23,15 @@ export default function NewCampaignView({
 	const [name, setName] = useState("");
 	const [displayName, setDisplayName] = useState("");
 	const [tagline, setTagline] = useState("");
+	const [jurisdiction, setJurisdiction] = useState("");
+	const [participation, setParticipation] = useState<Participation>("invite");
 	const [accent, setAccent] = useState(DEFAULT_ACCENT);
 	const [optionsText, setOptionsText] = useState("");
 	const [status, setStatus] = useState<CampaignStatus>("draft");
 	const { busy, notice, setNotice, run } = useAction(onExpired);
 
 	const clients = state.status === "ready" ? state.data.clients : [];
-	const selected = clients.find((client) => String(client.id) === clientId) ?? null;
-	// Prefill the name shown on the poll with the client's name.
-	useEffect(() => {
-		if (selected) setDisplayName((current) => current || selected.name);
-	}, [selected]);
+	const selected = clients.find((client) => String(client.id) === clientId) ?? (clients.length === 1 ? clients[0] : null);
 
 	if (state.status === "loading") return <PageSkeleton />;
 	if (state.status === "error") {
@@ -43,9 +43,8 @@ export default function NewCampaignView({
 	}
 	if (clients.length === 0) {
 		return (
-			<ErrorBlock title="Onboard a client first">
-				Every campaign belongs to a client. <Link href={adminPaths.clients()}>Onboard a client</Link>, then
-				create their campaign.
+			<ErrorBlock title="No client workspace available">
+				{isAdmin ? <Link href={adminPaths.clients()}>Onboard a client first</Link> : "A platform administrator must grant you manager access to a client workspace."}
 			</ErrorBlock>
 		);
 	}
@@ -57,19 +56,22 @@ export default function NewCampaignView({
 
 	async function submit(event: FormEvent<HTMLFormElement>) {
 		event.preventDefault();
+		if (!selected) return;
 		if (status === "live" && options.length < 2) {
 			setNotice({ tone: "error", text: "A live poll needs at least two options. Add them, or save it as a draft." });
 			return;
 		}
 		const metadata: Record<string, unknown> = {};
-		if (displayName.trim()) metadata.client = displayName.trim();
+		metadata.client = displayName.trim() || selected.name;
 		if (tagline.trim()) metadata.tagline = tagline.trim();
+		if (jurisdiction.trim()) metadata.jurisdiction = jurisdiction.trim();
 		if (safeColor(accent)) metadata.accentColor = accent;
 		const created = await run("create", () =>
 			createCampaign({
-				clientId: Number(clientId),
+				clientId: selected.id,
 				name: name.trim(),
 				status,
+				participation,
 				metadata,
 				options: options.map((title) => ({ title })),
 			}),
@@ -80,8 +82,8 @@ export default function NewCampaignView({
 	return (
 		<div>
 			<p className="db-crumb">
-				<Link href={selected ? adminPaths.client(selected.id) : adminPaths.campaigns()}>
-					← {selected ? selected.name : "All campaigns"}
+				<Link href={selected && isAdmin ? adminPaths.client(selected.id) : adminPaths.campaigns()}>
+					← {selected && isAdmin ? selected.name : "Campaigns"}
 				</Link>
 			</p>
 			<header className="db-head">
@@ -101,7 +103,7 @@ export default function NewCampaignView({
 						<select
 							className="ad-select"
 							required
-							value={clientId}
+							value={selected?.id ?? ""}
 							onChange={(event) => setClientId(event.target.value)}
 						>
 							<option value="">Choose a client…</option>
@@ -118,7 +120,7 @@ export default function NewCampaignView({
 							maxLength={80}
 							value={displayName}
 							onChange={(event) => setDisplayName(event.target.value)}
-							placeholder="The client's brand"
+							placeholder={selected?.name ?? "Example: Alder Creek Water District"}
 						/>
 					</label>
 				</div>
@@ -129,8 +131,13 @@ export default function NewCampaignView({
 						maxLength={200}
 						value={name}
 						onChange={(event) => setName(event.target.value)}
-						placeholder="Which line should lead the autumn campaign?"
+						placeholder="What should the water district prioritize next year?"
 					/>
+				</label>
+				<label className="db-field">
+					<span>District or community <span className="ad-optional">optional</span></span>
+					<input maxLength={120} value={jurisdiction} onChange={(event) => setJurisdiction(event.target.value)} placeholder="Example: County District 4" />
+					<span className="ad-hint">Shown on the poll as context; it does not verify residency.</span>
 				</label>
 				<label className="db-field">
 					<span>
@@ -152,33 +159,41 @@ export default function NewCampaignView({
 							rows={6}
 							value={optionsText}
 							onChange={(event) => setOptionsText(event.target.value)}
-							placeholder={"Built for the long way round\nPack light. Go further."}
+							placeholder={"Repair aging water mains\nExpand drought preparedness"}
 						/>
 						<span className="ad-hint">{options.length} {options.length === 1 ? "option" : "options"}</span>
 					</label>
 					<div className="ad-stack">
 						<ColorField label="Accent colour" value={accent} onChange={setAccent} />
+						<label className="db-field">
+							<span>Participation</span>
+							<select className="ad-select" value={participation} onChange={(event) => setParticipation(event.target.value === "public" ? "public" : "invite")}>
+								<option value="invite">Invitation only</option>
+								<option value="public">Public · participants can share</option>
+							</select>
+							<span className="ad-hint">Your results stay private in either mode.</span>
+						</label>
 						<fieldset className="ad-fieldset">
 							<legend className="ad-legend">Start as</legend>
 							<label className="ad-radio">
 								<input type="radio" name="new-status" checked={status === "draft"} onChange={() => setStatus("draft")} />
 								<span>
 									<strong>Draft</strong>
-									<span className="ad-row-sub">Hidden from the public; admins can preview it</span>
+									<span className="ad-row-sub">Hidden from participants; managers can preview it</span>
 								</span>
 							</label>
 							<label className="ad-radio">
 								<input type="radio" name="new-status" checked={status === "live"} onChange={() => setStatus("live")} />
 								<span>
 									<strong>Live</strong>
-									<span className="ad-row-sub">Anyone with the link can vote straight away</span>
+									<span className="ad-row-sub">{participation === "invite" ? "Voting opens for invited participants" : "Anyone with the public link can respond"}</span>
 								</span>
 							</label>
 						</fieldset>
 					</div>
 				</div>
 				<div className="ad-form-actions">
-					<button type="submit" className="db-button" disabled={busy !== null}>
+					<button type="submit" className="db-button" disabled={busy !== null || !selected}>
 						{busy ? "Creating…" : status === "live" ? "Create and go live" : "Create draft"}
 					</button>
 				</div>

@@ -1,6 +1,6 @@
 {
 	"name": "agent-visibility-template",
-	"description": "Make your content visible to AI agents across every discovery surface — llms.txt, a typed JSON index, per-page Markdown, robots.txt, Content-Signal headers, and JSON-LD — all generated from one store by Workers AI.",
+	"description": "Civic Field: client-managed local opinion polling with public and invitation-only participation on Netlify.",
 	"cloudflare": {
 		"label": "AI Agent Visibility",
 		"products": [

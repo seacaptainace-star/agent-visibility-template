@@ -52,8 +52,25 @@
 	font-size: 0.72rem;
 }
 
+.vb-share {
+	font: inherit;
+	font-weight: 650;
+	color: #204e40;
+	background: #e2eee4;
+	border: 1px solid #b8cfbf;
+	border-radius: .4rem;
+	padding: .45rem .7rem;
+	cursor: pointer;
+}
+
+.vb-jurisdiction {
+	margin: 0;
+	color: var(--vb-muted);
+	font-size: .87rem;
+}
+
 .vb {
-	--vb-accent: #c2552d;
+	--vb-accent: #246355;
 	--vb-display: "Fraunces", Georgia, serif;
 	--vb-ink: #231d17;
 	--vb-muted: #7a7064;

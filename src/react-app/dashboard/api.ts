@@ -2,7 +2,7 @@
 // plus the request helper the admin portal's client (../admin/api.ts) shares.
 // The Identity session cookie (`nf_jwt`) goes with every same-origin request,
 // so these calls only need to handle the session having expired.
-import { recoverSession } from "../auth/identity";
+import { recoverSession } from "../auth/session";
 
 export interface Viewer {
 	id: string;
@@ -13,7 +13,7 @@ export interface Viewer {
 export type CampaignStatus = "draft" | "live" | "closed";
 
 /** "admin", or the viewer's membership level for the campaign's client. */
-export type AccessLevel = "admin" | "viewer" | "analyst";
+export type AccessLevel = "admin" | "viewer" | "analyst" | "manager";
 
 export interface ClientRef {
 	id: number;
@@ -35,6 +35,7 @@ export interface CampaignSummary {
 
 export interface CampaignList {
 	viewer: Viewer;
+	canManage: boolean;
 	campaigns: CampaignSummary[];
 	generatedAt: string;
 }
@@ -60,6 +61,7 @@ export interface CampaignMetrics {
 		name: string;
 		metadata: Record<string, unknown>;
 		status: CampaignStatus;
+		participation: "public" | "invite";
 		client: ClientRef | null;
 	};
 	totals: {
@@ -94,6 +96,16 @@ export class DashboardApiError extends Error {
 	}
 }
 
+export function isSessionExpired(error: unknown): boolean {
+	return error instanceof DashboardApiError && error.code === "session_expired";
+}
+
+async function isSessionChallenge(response: Response): Promise<boolean> {
+	if (response.status !== 401 || !response.headers.get("content-type")?.includes("application/json")) return false;
+	const body = await response.clone().json().catch(() => null);
+	return body?.error === "unauthorized";
+}
+
 function send(method: string, path: string, body: unknown, signal?: AbortSignal) {
 	return fetch(path, {
 		method,
@@ -119,12 +131,15 @@ export async function apiFetch(
 	{ body, signal }: { body?: unknown; signal?: AbortSignal } = {},
 ): Promise<Response> {
 	let response = await send(method, path, body, signal);
-	// The access token lasts an hour. A 401 usually means it lapsed (the laptop
-	// slept, or a background refresh failed), not that the user logged out:
-	// refresh or rebuild the session, then retry once. Only a second 401, or no
-	// session left to restore, counts as the session having ended.
-	if (response.status === 401 && (await recoverSession())) {
+	if (await isSessionChallenge(response)) {
+		signal?.throwIfAborted();
+		const user = await recoverSession();
+		signal?.throwIfAborted();
+		if (!user) throw new DashboardApiError(401, "session_expired", "Your session has ended. Sign in to continue.");
 		response = await send(method, path, body, signal);
+		if (await isSessionChallenge(response)) {
+			throw new DashboardApiError(503, "session_unavailable", "You're signed in, but this request couldn't verify your session. Try again.");
+		}
 	}
 	const type = response.headers.get("content-type") ?? "";
 	if (!type.includes("application/json")) {
@@ -132,7 +147,9 @@ export async function apiFetch(
 		throw new DashboardApiError(
 			response.status,
 			"api_unavailable",
-			"The dashboard API is not available on this deployment.",
+			response.status === 401
+				? "This request was blocked before the app could verify your session. Open the dashboard in its own tab and try again."
+				: "The dashboard API is not available on this deployment.",
 		);
 	}
 	if (!response.ok) {

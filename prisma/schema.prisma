@@ -64,6 +64,9 @@ model Campaign {
   // "draft" (hidden from the public, admins can preview), "live" (open for
   // votes) or "closed" (visible, no new votes). Enforced by a CHECK constraint.
   status    String    @default("live")
+  participation String @default("invite")
+  civicSample Boolean @default(false) @map("civic_sample")
+  inviteRevision Int @default(0) @map("invite_revision")
   createdAt DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
   // Custom gray-label branding for the campaign, read by the voting page:
   //   { "client": "…", "tagline": "…", "accentColor": "#c2552d",
@@ -72,10 +75,23 @@ model Campaign {
   // See the README ("Option and campaign metadata") for every key.
   metadata  Json      @default("{}")
   options   Option[]
+  invites   PollInvite[]
 
   @@index([managerId])
   @@index([clientId])
   @@map("campaigns")
+}
+
+model PollInvite {
+  id         String    @id @db.Uuid
+  campaignId Int       @map("campaign_id")
+  campaign   Campaign  @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  revision   Int
+  digest     String    @unique
+  usedAt     DateTime? @map("used_at") @db.Timestamptz(6)
+
+  @@index([campaignId])
+  @@map("poll_invites")
 }
 
 model Option {

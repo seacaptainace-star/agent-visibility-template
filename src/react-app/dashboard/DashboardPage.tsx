@@ -10,9 +10,8 @@ import {
 	clearPendingFlow,
 	displayName,
 	peekPendingFlow,
-	signOut,
-	useIdentityUser,
 } from "../auth/identity";
+import { inCrossSiteFrame, signOut, useIdentityUser } from "../auth/session";
 import AdminPortal from "../admin/AdminPortal";
 import {
 	type AdminPage,
@@ -31,6 +30,7 @@ import {
 	downloadVoteExport,
 	fetchCampaignMetrics,
 	fetchCampaigns,
+	isSessionExpired,
 } from "./api";
 import { AcceptInvitePanel, LoginPanel, NewPasswordPanel } from "./AuthPanels";
 import { DailyVotesChart, ResultsByOption, formatInt, formatPct } from "./charts";
@@ -60,10 +60,12 @@ function sessionIsAdmin(user: { roles?: string[]; appMetadata?: Record<string, u
  * logged in, and then only the campaigns linked to their account.
  */
 export default function DashboardPage({ campaignId, admin }: DashboardPageProps) {
-	const auth = useIdentityUser();
+	const embedded = inCrossSiteFrame();
+	const auth = useIdentityUser(!embedded);
 	// A step left over from an email link (invite, password reset), if any.
 	const [flow, setFlow] = useState<PendingFlow | null>(peekPendingFlow);
 	const [expired, setExpired] = useState(false);
+	const [logoutError, setLogoutError] = useState("");
 	useEffect(clearPendingFlow, []);
 
 	useEffect(() => {
@@ -78,12 +80,21 @@ export default function DashboardPage({ campaignId, admin }: DashboardPageProps)
 	}, [user]);
 
 	let body: ReactNode;
-	if (flow?.type === "invite") {
+	if (embedded) {
+		body = (
+			<ErrorBlock title="Open the dashboard in its own tab">
+				Browsers can block sign-in cookies in embedded previews.{" "}
+				<a href={window.location.href} target="_blank" rel="noopener noreferrer">Open dashboard in a new tab</a>.
+			</ErrorBlock>
+		);
+	} else if (flow?.type === "invite") {
 		body = <AcceptInvitePanel token={flow.token} onDone={() => setFlow(null)} />;
 	} else if (auth.status === "loading") {
 		body = <PageSkeleton />;
+	} else if (auth.status === "unavailable") {
+		body = <ErrorBlock title="Couldn't check your sign-in" onRetry={auth.retry}>{auth.message}</ErrorBlock>;
 	} else if (flow?.type === "recovery" && user) {
-		body = <NewPasswordPanel onDone={() => setFlow(null)} />;
+		body = <NewPasswordPanel onDone={() => window.location.replace(dashboardPath())} />;
 	} else if (!user || expired) {
 		body = (
 			<LoginPanel
@@ -97,14 +108,7 @@ export default function DashboardPage({ campaignId, admin }: DashboardPageProps)
 			/>
 		);
 	} else if (admin) {
-		body = sessionIsAdmin(user) ? (
-			<AdminPortal page={admin} onExpired={() => setExpired(true)} />
-		) : (
-			<ErrorBlock title="The admin portal is for administrators">
-				Your account doesn't have the admin role.{" "}
-				<Link href={dashboardPath()}>Go to your campaign results</Link>.
-			</ErrorBlock>
-		);
+		body = <AdminPortal page={admin} onExpired={() => setExpired(true)} isAdmin={sessionIsAdmin(user)} />;
 	} else if (campaignId === "invalid") {
 		body = (
 			<ErrorBlock title="That isn't a campaign id">
@@ -127,7 +131,7 @@ export default function DashboardPage({ campaignId, admin }: DashboardPageProps)
 	return (
 		<div className="db-page">
 			<nav className="db-nav" aria-label="Dashboard">
-				<Link href="/">← Agent Visibility</Link>
+				<Link href="/">← Civic Field</Link>
 				<div className="db-nav-actions">
 					{user && !expired && flow?.type !== "invite" && sessionIsAdmin(user) ? (
 						<span className="db-nav-switch" role="list">
@@ -162,7 +166,8 @@ export default function DashboardPage({ campaignId, admin }: DashboardPageProps)
 								type="button"
 								className="db-ghost"
 								onClick={() => {
-									void signOut().catch(() => undefined);
+									setLogoutError("");
+									void signOut().catch(() => setLogoutError("Couldn't sign out. Please try again."));
 								}}
 							>
 								Log out
@@ -171,7 +176,10 @@ export default function DashboardPage({ campaignId, admin }: DashboardPageProps)
 					)}
 				</div>
 			</nav>
-			<main className="db-main">{body}</main>
+			<main className="db-main">
+				{logoutError && <p className="db-notice is-error" role="alert">{logoutError}</p>}
+				{body}
+			</main>
 		</div>
 	);
 }
@@ -209,7 +217,7 @@ function usePolling<T>(
 			setState({ status: "ready", data, refreshing: false, error: null });
 		} catch (error) {
 			if (current.signal.aborted) return;
-			if (error instanceof DashboardApiError && error.status === 401) {
+			if (isSessionExpired(error)) {
 				onExpiredRef.current();
 				return;
 			}
@@ -283,7 +291,7 @@ function CampaignListView({ onExpired }: { onExpired: () => void }) {
 	// A client with a single campaign goes straight to its results.
 	const single =
 		state.status === "ready" &&
-		!state.data.viewer.isAdmin &&
+		!state.data.canManage &&
 		state.data.campaigns.length === 1
 			? state.data.campaigns[0].id
 			: null;
@@ -300,7 +308,7 @@ function CampaignListView({ onExpired }: { onExpired: () => void }) {
 		);
 	}
 
-	const { viewer, campaigns } = state.data;
+	const { viewer, campaigns, canManage } = state.data;
 	return (
 		<div className={state.refreshing ? "is-refreshing" : undefined}>
 			<header className="db-head">
@@ -309,6 +317,7 @@ function CampaignListView({ onExpired }: { onExpired: () => void }) {
 						{viewer.isAdmin ? "Admin · every campaign" : "Your campaigns"}
 					</p>
 					<h1 className="db-title">Campaign results</h1>
+					{canManage && <p className="db-sub"><Link href={adminPaths.campaigns()}>Manage polls</Link> · <Link href={adminPaths.newCampaign()}>Create a poll</Link></p>}
 				</div>
 				<RefreshStatus
 					generatedAt={state.data.generatedAt}
@@ -319,12 +328,11 @@ function CampaignListView({ onExpired }: { onExpired: () => void }) {
 			</header>
 
 			{campaigns.length === 0 ? (
-				viewer.isAdmin ? (
+				canManage ? (
 					<section className="db-empty">
 						<h2>No campaigns yet</h2>
 						<p>
-							Create a client and its first campaign in the{" "}
-							<Link href={ADMIN_PATH}>admin portal</Link>.
+							<Link href={adminPaths.newCampaign()}>Create the first poll</Link> in a client workspace.
 						</p>
 					</section>
 				) : (
@@ -483,7 +491,7 @@ function CampaignDetailView({
 		try {
 			await downloadVoteExport(campaign.id);
 		} catch (error) {
-			if (error instanceof DashboardApiError && error.status === 401) onExpired();
+			if (isSessionExpired(error)) onExpired();
 			else setExportNotice(error instanceof Error ? error.message : "The export failed.");
 		} finally {
 			setExporting(false);
@@ -503,10 +511,10 @@ function CampaignDetailView({
 					</p>
 					<h1 className="db-title">{campaign.name}</h1>
 					<p className="db-sub">
-						<Link href={pollPath(campaign.id)}>
-							{campaign.status === "draft" ? "Preview the poll" : "Open the public poll"}
-						</Link>
-						{data.viewer.isAdmin && (
+						{campaign.participation === "public" && campaign.status !== "draft" ? (
+							<Link href={pollPath(campaign.id)}>Open the public poll</Link>
+						) : <span>{campaign.status === "draft" ? "Draft poll" : "Invitation-only poll"}</span>}
+						{(data.access === "admin" || data.access === "manager") && (
 							<>
 								{" · "}
 								<Link href={adminPaths.campaign(campaign.id)}>Configure campaign</Link>

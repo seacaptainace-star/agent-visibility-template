@@ -11,6 +11,7 @@ export interface Campaign {
 	 * signed-in admins previewing the poll.
 	 */
 	status: "draft" | "live" | "closed";
+	participation: "public" | "invite";
 }
 
 export interface PollOption {
@@ -24,6 +25,8 @@ export interface Poll {
 	options: PollOption[];
 	/** Options in this campaign the requesting user has already voted for. */
 	votedOptionIds: number[];
+	preview: boolean;
+	inviteUsed: boolean;
 	generatedAt: string;
 }
 
@@ -109,12 +112,15 @@ function parsePoll(value: unknown): Poll {
 			id: campaign.id,
 			name: String(campaign.name ?? ""),
 			metadata: asRecord(campaign.metadata),
+			participation: campaign.participation === "public" ? "public" : "invite",
 			status:
 				campaign.status === "draft" || campaign.status === "closed"
 					? campaign.status
 					: "live",
 		},
 		options,
+		preview: body.preview === true,
+		inviteUsed: body.inviteUsed === true,
 		votedOptionIds: Array.isArray(body.votedOptionIds)
 			? body.votedOptionIds.map(Number)
 			: [],
@@ -130,27 +136,33 @@ export async function fetchPoll(
 	campaignId: number,
 	userId: string,
 	signal?: AbortSignal,
+	invite?: string | null,
 ): Promise<Poll> {
 	const params = new URLSearchParams({
 		campaignId: String(campaignId),
-		userId,
 	});
+	if (!invite) params.set("userId", userId);
 	const response = await fetch(`${ENDPOINT}?${params}`, {
-		headers: { Accept: "application/json" },
+		headers: { Accept: "application/json", ...(invite ? { "X-Poll-Invite": invite } : {}) },
 		cache: "no-store",
 		signal,
 	});
 	return parsePoll(await readJson(response));
 }
 
+export async function fetchSample(signal?: AbortSignal): Promise<Campaign> {
+	const response = await fetch(`${ENDPOINT}?sample=civic`, { cache: "no-store", signal });
+	return parsePoll(await readJson(response)).campaign;
+}
+
 /** `POST /api/votes`: stores one vote for one option. */
-export async function castVote(payload: VotePayload): Promise<VoteResult> {
+export async function castVote(payload: VotePayload, invite?: string | null): Promise<VoteResult> {
 	const response = await fetch(ENDPOINT, {
 		method: "POST",
-		headers: { "Content-Type": "application/json", Accept: "application/json" },
+		headers: { "Content-Type": "application/json", Accept: "application/json", ...(invite ? { "X-Poll-Invite": invite } : {}) },
 		body: JSON.stringify({
 			campaignId: payload.campaignId,
-			userId: payload.userId,
+			...(invite ? {} : { userId: payload.userId }),
 			optionId: payload.optionId,
 		}),
 	});

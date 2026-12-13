@@ -8,6 +8,8 @@ import {
 	type AdminOption,
 	type CampaignConfig,
 	addOption,
+	generatePollInvites,
+	revokePollInvites,
 	deleteCampaign,
 	deleteOption,
 	duplicateCampaign,
@@ -29,14 +31,14 @@ import {
 import { ColorField } from "./NewCampaignView";
 import { NoticeLine, Section, useAction } from "./ui";
 
-type Props = { campaignId: number; onExpired: () => void };
+type Props = { campaignId: number; onExpired: () => void; isAdmin: boolean };
 
 /** The campaign accent as a CSS variable for the previews in this page. */
 function accentStyle(accent: string | null): CSSProperties {
-	return { "--ad-accent": accent ?? "#c2552d" } as CSSProperties;
+	return { "--ad-accent": accent ?? "#246355" } as CSSProperties;
 }
 
-export default function CampaignEditor({ campaignId, onExpired }: Props) {
+export default function CampaignEditor({ campaignId, onExpired, isAdmin }: Props) {
 	const fetcher = useCallback((signal: AbortSignal) => fetchCampaignConfig(campaignId, signal), [campaignId]);
 	const { state, reload, replace } = useLoad(fetcher, onExpired);
 
@@ -56,10 +58,10 @@ export default function CampaignEditor({ campaignId, onExpired }: Props) {
 	return (
 		<div className={state.refreshing ? "is-refreshing" : undefined}>
 			<p className="db-crumb">
-				{campaign.client ? (
+				{campaign.client && isAdmin ? (
 					<Link href={adminPaths.client(campaign.client.id)}>← {campaign.client.name}</Link>
 				) : (
-					<Link href={adminPaths.campaigns()}>← All campaigns</Link>
+					<Link href={adminPaths.campaigns()}>← Campaigns</Link>
 				)}
 			</p>
 			<header className="db-head">
@@ -71,7 +73,7 @@ export default function CampaignEditor({ campaignId, onExpired }: Props) {
 					<h1 className="db-title">{campaign.name}</h1>
 					<p className="db-sub">
 						<Link href={pollPath(campaign.id)}>
-							{campaign.status === "draft" ? "Preview the poll" : "Open the poll"}
+							{campaign.status === "draft" || campaign.participation === "invite" ? "Preview the poll" : "Open the public poll"}
 						</Link>
 						{" · "}
 						<Link href={dashboardPath(campaign.id)}>Results</Link>
@@ -83,10 +85,11 @@ export default function CampaignEditor({ campaignId, onExpired }: Props) {
 			</header>
 
 			<Publishing {...shared} />
+			<Distribution {...shared} />
 			<Basics {...shared} />
 			<Branding {...shared} accent={brand.accentColor} />
 			<Options {...shared} accent={brand.accentColor} />
-			<DangerZone {...shared} />
+			<DangerZone {...shared} isAdmin={isAdmin} />
 		</div>
 	);
 }
@@ -119,16 +122,14 @@ function DuplicateButton({ data, onExpired }: SectionProps) {
 }
 
 const STATUS_CHOICES: { value: CampaignStatus; label: string; help: string }[] = [
-	{ value: "draft", label: "Draft", help: "Hidden from the public. Admins can preview it." },
-	{ value: "live", label: "Live", help: "Anyone with the poll link can vote." },
-	{ value: "closed", label: "Closed", help: "The poll stays visible, but no new votes are accepted." },
+	{ value: "draft", label: "Draft", help: "Only workspace managers and administrators can see it." },
+	{ value: "live", label: "Live", help: "Accept responses using the participation setting below." },
+	{ value: "closed", label: "Closed", help: "No new responses are accepted." },
 ];
 
 function Publishing({ data, replace, onExpired }: SectionProps) {
 	const { campaign } = data;
 	const { busy, notice, run } = useAction(onExpired);
-	const [copied, setCopied] = useState(false);
-	const link = `${window.location.origin}${pollPath(campaign.id)}`;
 
 	async function choose(status: CampaignStatus) {
 		if (status === campaign.status) return;
@@ -164,22 +165,105 @@ function Publishing({ data, replace, onExpired }: SectionProps) {
 				))}
 			</div>
 			<NoticeLine notice={notice} />
-			<div className="ad-link-row">
-				<span className="db-muted">Poll link for the client to distribute</span>
-				<code>{link}</code>
-				<button
-					type="button"
-					className="db-ghost"
-					onClick={() => {
-						void navigator.clipboard
-							?.writeText(link)
-							.then(() => setCopied(true))
-							.catch(() => undefined);
-					}}
-				>
-					{copied ? "Copied" : "Copy link"}
-				</button>
-			</div>
+		</Section>
+	);
+}
+
+function Distribution({ data, replace, onExpired }: SectionProps) {
+	const { campaign, invites } = data;
+	const { busy, notice, run } = useAction(onExpired);
+	const [mode, setMode] = useState(campaign.participation);
+	const [count, setCount] = useState(1);
+	const [links, setLinks] = useState<string[]>([]);
+	const [copyMessage, setCopyMessage] = useState("");
+	const link = `${window.location.origin}${pollPath(campaign.id)}`;
+	const linkList = links.join("\n");
+	const inviteOnly = campaign.participation === "invite";
+
+	useEffect(() => {
+		setMode(campaign.participation);
+		setLinks([]);
+		setCopyMessage("");
+	}, [campaign.participation]);
+
+	async function save(event: FormEvent<HTMLFormElement>) {
+		event.preventDefault();
+		const next = await run("mode", () => updateCampaign(campaign.id, { participation: mode }), "Participation setting saved.");
+		if (next) replace(next);
+	}
+
+	async function generate(event: FormEvent<HTMLFormElement>) {
+		event.preventDefault();
+		const next = await run("generate", () => generatePollInvites(campaign.id, count));
+		if (!next) return;
+		setCopyMessage("");
+		setLinks(next.codes.map((code) => `${link}#poll-invite=${code}`));
+		const config = await run("refresh", () => fetchCampaignConfig(campaign.id));
+		if (config) replace(config);
+	}
+
+	async function revoke() {
+		if (!window.confirm("Revoke every unused invitation for this poll? Recorded responses are kept.")) return;
+		const next = await run("revoke", () => revokePollInvites(campaign.id));
+		if (!next) return;
+		setLinks([]);
+		setCopyMessage("");
+		const config = await run("refresh", () => fetchCampaignConfig(campaign.id));
+		if (config) replace(config);
+	}
+
+	async function copy(value: string) {
+		try {
+			await navigator.clipboard.writeText(value);
+			setCopyMessage("Copied to clipboard.");
+		} catch {
+			setCopyMessage("Clipboard unavailable. Select and copy the links manually.");
+		}
+	}
+
+	return (
+		<Section id="ad-distribution" title="Participation and sharing">
+			<p className="db-muted">Choose who can respond. Results and exports stay in the client workspace in either mode.</p>
+			<form className="ad-form" onSubmit={save}>
+				<label className="db-field">
+					<span>Participation</span>
+					<select className="ad-select" value={mode} onChange={(event) => setMode(event.target.value === "public" ? "public" : "invite")}>
+						<option value="invite">Invitation only</option>
+						<option value="public">Public · participants can share</option>
+					</select>
+					<span className="ad-hint">{mode === "public" ? "Anyone with the public link can open the poll once it is live. Switching to public revokes unused invitations." : "The plain poll link stops working for participants. Send a different one-time link to each intended respondent."}</span>
+				</label>
+				<div className="ad-form-actions">
+					<button className="db-button" disabled={busy !== null || mode === campaign.participation}>Save participation</button>
+				</div>
+			</form>
+			{inviteOnly ? (
+				<div className="ad-stack">
+					<p className="db-muted">{invites.unused} unused · {invites.used} used. Send one link per person through your own channel. A link accepts the first response submitted; it does not verify identity or address.{campaign.status !== "live" && " Links accept responses when the poll is live."}</p>
+					<form className="ad-toolbar" onSubmit={generate}>
+						<label className="db-field">
+							<span>Number of invitations</span>
+							<input type="number" min={1} max={100} required value={count || ""} onChange={(event) => setCount(Number(event.target.value))} />
+						</label>
+						<button className="db-button" disabled={busy !== null}>Generate one-time links</button>
+						<button type="button" className="db-ghost" disabled={busy !== null || invites.unused === 0} onClick={() => void revoke()}>Revoke unused links</button>
+					</form>
+					{links.length > 0 && <label className="db-field">
+						<span>New invitation links</span>
+						<textarea readOnly rows={Math.min(links.length + 1, 8)} value={linkList} onFocus={(event) => event.target.select()} />
+						<span className="ad-hint">Copy these now. They won’t be shown again after you leave this page or generate a new batch.</span>
+					</label>}
+					{links.length > 0 && <div><button type="button" className="db-ghost" onClick={() => void copy(linkList)}>Copy invitation links</button></div>}
+				</div>
+			) : campaign.status !== "draft" && (
+				<div className="ad-link-row">
+					<span className="db-muted">Public participant link</span>
+					<code>{link}</code>
+					<button type="button" className="db-ghost" onClick={() => void copy(link)}>Copy public link</button>
+				</div>
+			)}
+			{copyMessage && <p role="status" className="db-muted">{copyMessage}</p>}
+			<NoticeLine notice={notice} />
 		</Section>
 	);
 }
@@ -187,34 +271,24 @@ function Publishing({ data, replace, onExpired }: SectionProps) {
 function Basics({ data, replace, onExpired }: SectionProps) {
 	const { campaign } = data;
 	const [name, setName] = useState(campaign.name);
-	const [clientId, setClientId] = useState(campaign.client ? String(campaign.client.id) : "");
+	const savedJurisdiction = typeof campaign.metadata.jurisdiction === "string" ? campaign.metadata.jurisdiction : "";
+	const [jurisdiction, setJurisdiction] = useState(savedJurisdiction);
 	const { busy, notice, run } = useAction(onExpired);
-	const savedClientId = campaign.client ? String(campaign.client.id) : "";
-	const dirty = name !== campaign.name || clientId !== savedClientId;
+	const dirty = name !== campaign.name || jurisdiction !== savedJurisdiction;
 	// Show what the server stored after a save (or a change made elsewhere).
 	useEffect(() => {
 		setName(campaign.name);
-		setClientId(savedClientId);
-	}, [campaign.name, savedClientId]);
+		setJurisdiction(savedJurisdiction);
+	}, [campaign.name, savedJurisdiction]);
 
 	async function save(event: FormEvent<HTMLFormElement>) {
 		event.preventDefault();
-		const changingClient = clientId !== (campaign.client ? String(campaign.client.id) : "");
-		if (
-			changingClient &&
-			campaign.client &&
-			!window.confirm(
-				`Move this campaign away from ${campaign.client.name}? Their people will lose access to its results.`,
-			)
-		) {
-			return;
-		}
 		const next = await run(
 			"save",
 			() =>
 				updateCampaign(campaign.id, {
 					name: name.trim(),
-					...(changingClient ? { clientId: Number(clientId) } : {}),
+					...(jurisdiction !== savedJurisdiction ? { metadata: { ...campaign.metadata, jurisdiction: jurisdiction.trim() } } : {}),
 				}),
 			"Saved.",
 		);
@@ -229,17 +303,10 @@ function Basics({ data, replace, onExpired }: SectionProps) {
 					<input required maxLength={200} value={name} onChange={(event) => setName(event.target.value)} />
 				</label>
 				<label className="db-field">
-					<span>Client</span>
-					<select className="ad-select" required value={clientId} onChange={(event) => setClientId(event.target.value)}>
-						{!campaign.client && <option value="">Unassigned: choose a client…</option>}
-						{data.clients.map((client) => (
-							<option key={client.id} value={client.id}>
-								{client.name}
-							</option>
-						))}
-					</select>
-					<span className="ad-hint">The client's people see this campaign's results on their dashboard.</span>
+					<span>District or community <span className="ad-optional">optional</span></span>
+					<input maxLength={120} value={jurisdiction} onChange={(event) => setJurisdiction(event.target.value)} />
 				</label>
+				<p className="db-muted">Results belong to {campaign.client?.name ?? "the platform administrators"}. A poll can’t be transferred between client workspaces.</p>
 				<div className="ad-form-actions">
 					<button type="submit" className="db-button" disabled={busy !== null || !dirty}>
 						{busy ? "Saving…" : "Save"}
@@ -649,7 +716,7 @@ function OptionEditor({
 	);
 }
 
-function DangerZone({ data, replace, onExpired }: SectionProps) {
+function DangerZone({ data, replace, onExpired, isAdmin }: SectionProps & { isAdmin: boolean }) {
 	const { campaign, totalVotes } = data;
 	const { busy, notice, run } = useAction(onExpired);
 
@@ -693,7 +760,7 @@ function DangerZone({ data, replace, onExpired }: SectionProps) {
 						if (typed?.trim().toUpperCase() !== "DELETE") return;
 						const ok = await run("delete", () => deleteCampaign(campaign.id));
 						if (ok !== undefined) {
-							navigate(campaign.client ? adminPaths.client(campaign.client.id) : adminPaths.campaigns(), {
+							navigate(campaign.client && isAdmin ? adminPaths.client(campaign.client.id) : adminPaths.campaigns(), {
 								replace: true,
 							});
 						}
